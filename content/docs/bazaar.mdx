@@ -2,6 +2,41 @@ The [Bazaar](/bazaar) is this facilitator's directory of x402 APIs. Each merchan
 
 It is the standard x402 Bazaar discovery extension: agents read it with the official client, and you describe your endpoints with the official `@x402/extensions` package. Nothing here is specific to us except the URL.
 
+## Become a merchant in 3 steps
+
+You need an x402 endpoint priced on Hedera, and a `0.0.x` account to be paid into (associated with USDC if you charge USDC). Then:
+
+**1. Price your route and name it.** Use the normal x402 middleware with this facilitator's URL, and give the route a `serviceName`, an `iconUrl` and `tags` — that is what your card shows. Full example in [step 1 below](#1-describe-your-endpoint).
+
+**2. Register it.** One call; we fetch your endpoint, read its live `402`, and list it if it pays your account:
+
+<NetCode lang="bash">
+{`curl -X POST {{facilitatorUrl}}/discovery/register \\
+  -H 'content-type: application/json' \\
+  -d '{ "payTo": "0.0.YourAccount", "network": "{{network}}", "endpoints": ["https://your.api/x402/report"] }'`}
+</NetCode>
+
+Leave out `network` and the endpoint is listed on every network its `402` pays you on — testnet and mainnet are separate catalogs. Or skip this step entirely: your first settled payment lists the endpoint automatically.
+
+**3. Open your merchant page.** It lives at <code>/bazaar/0.0.YourAccount</code> — the response gives the exact `page` link. Switch the header toggle to see your testnet or mainnet catalog.
+
+## Your merchant page
+
+Everything on it comes from this facilitator's own records — the payments it settled and the `402` it verified — so it loads from the database, not from the ledger on every view. Every account, token and transaction links to HashScan.
+
+| Shows | What it means |
+| --- | --- |
+| **Turnover** | Total settled to you through this facilitator, per asset (USDC and HBAR are never added together). |
+| **Payments** | How many payments settled to your account, and when the last one did. |
+| **Avg ticket** | Turnover ÷ payments, per asset. |
+| **Unique payers** | Distinct accounts that paid you. |
+| **Per endpoint: uses** | Paid calls to that endpoint, matched on its URL path. |
+| **Per endpoint: turnover / avg ticket** | The same figures for that endpoint alone. |
+| **Price** | What its live `402` asks, linked to the token on HashScan. |
+| **Recent payments** | The last 20: payer, endpoint, amount, and the transaction on HashScan. |
+
+The figures count only payments settled through this facilitator, on the network selected in the header. An endpoint stays on your page while its `402` keeps paying your account; if it stops, it drops off until it matches again.
+
 ## How an endpoint gets listed
 
 1. **It gets into the catalog** when a payment for it settles through this facilitator, or when your code registers it (below).
@@ -83,6 +118,7 @@ To be listed before your first sale, or to list several endpoints at once, have 
   -H 'content-type: application/json' \\
   -d '{
     "payTo": "0.0.YourAccount",
+    "network": "{{network}}",
     "website": "https://acme.example",
     "endpoints": [
       "https://acme.example/x402/report",
@@ -97,8 +133,8 @@ We call each endpoint immediately and tell you which ones made it:
 {
   "merchant": { "payTo": "0.0.1234", "name": null, "website": "https://acme.example" },
   "endpoints": [
-    { "url": "https://acme.example/x402/report", "method": "GET", "status": "verified", "detail": "live 402 pays the claimed account" },
-    { "url": "https://acme.example/x402/top-up", "method": "POST", "status": "mismatch", "detail": "402 pays a different account than the one claimed" }
+    { "url": "https://acme.example/x402/report", "method": "GET", "status": "verified", "detail": "live 402 pays the claimed account", "networks": ["testnet"] },
+    { "url": "https://acme.example/x402/top-up", "method": "POST", "status": "mismatch", "detail": "402 pays a different account than the one claimed", "networks": [] }
   ],
   "listed": 1,
   "page": "/bazaar/0.0.1234"
@@ -107,6 +143,7 @@ We call each endpoint immediately and tell you which ones made it:
 
 Call it again any time, say on deploy, to re-check everything. Rules:
 
+- `network` is `testnet` or `mainnet`. Without it, the endpoint is filed in every network catalog its `402` pays your account on; `networks` in the response says which.
 - Endpoints must be public `https://` URLs, `GET` or `POST`, up to 25 per call. A route template (`/items/{id}`) is refused: we have to call a concrete URL to see its 402.
 - `status` is `verified` (listed), `mismatch` (its 402 pays another account or another network, or another pay-to is already verified for that exact URL and method) or `unreachable` (no answer, not a `402`, or no valid `PAYMENT-REQUIRED` header).
 - Your listing's name is the `serviceName` in your own `402`; a `name` in the body is ignored. `website` is optional and must be the origin of one of the endpoints that verified in the same call (anything else is ignored). Without it we use the endpoint's origin. The rest of the listing (description, tags, icon, input schema) also comes only from your `402`, never from a payment payload.

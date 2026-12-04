@@ -1,4 +1,4 @@
-The [Bazaar](/bazaar) lives in this facilitator's database. It is also mirrored onto Hedera itself as an **HCS-2 topic registry**, so anyone can read which x402 endpoints are listed — and when they were added or removed — straight from a mirror node, without trusting this site.
+The [Bazaar](/bazaar) lives in this facilitator's database. It is also mirrored onto Hedera itself as an **HCS-2 topic registry**, one topic per network, so anyone can read which x402 endpoints are listed — and when they were added or removed — straight from a mirror node, without trusting this site.
 
 ## What HCS-2 is
 
@@ -31,11 +31,11 @@ A register message:
 ## Reading it
 
 <NetCode lang="bash">
-{`# Topic id and links
+{`# Topic ids and links per network
 curl -s {{facilitatorUrl}}/api/registry | jq
 
 # Raw messages from the mirror node (message bodies are base64)
-TOPIC=$(curl -s {{facilitatorUrl}}/api/registry | jq -r '.registries[0].topic')
+TOPIC=$(curl -s {{facilitatorUrl}}/api/registry | jq -r '.registries[] | select(.network=="{{network}}") | .topic')
 curl -s "{{mirror}}/api/v1/topics/$TOPIC/messages?limit=100" \\
   | jq -r '.messages[] | "\\(.sequence_number) \\(.message | @base64d)"'`}
 </NetCode>
@@ -45,7 +45,8 @@ To rebuild the current listing: replay messages in order, add each `register` ke
 ## Running your own
 
 <NetCode lang="bash">
-{`pnpm hcs:init   # on HEDERA_NETWORK`}
+{`pnpm hcs:init                      # testnet
+pnpm hcs:init -- --network=mainnet  # mainnet`}
 </NetCode>
 
-It creates the topic (memo `hcs-2:0:86400`, submit and admin key = your fee account's key), registers the facilitator, and prints the `HCS_TOPIC_ID` line to add to your environment. With no topic configured, nothing is published.
+It creates the topic (memo `hcs-2:0:86400`, submit and admin key = your fee account's key), registers the facilitator, and stores the topic id in that network's `cache_<network>` table — nothing to add to your environment. With no topic stored, nothing is published.

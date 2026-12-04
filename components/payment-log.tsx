@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { EASE } from "./motion";
 import { formatHbar, formatUnits } from "@/lib/networks";
@@ -20,6 +21,9 @@ type LogRow = {
   fee_tinybars: string | null;
   latency_ms: number | null;
   txUrl: string | null;
+  payerUrl: string | null;
+  payToUrl: string | null;
+  assetUrl: string | null;
 };
 
 // Account ids are short already; only a transaction id (0.0.x@seconds.nanos) needs trimming.
@@ -39,6 +43,16 @@ const amount = (base: string | null, symbol: string | null) =>
 
 // The network fee we paid, from the mirror record, in tinybars.
 const fee = (tinybars: string | null) => (tinybars ? `${formatHbar(tinybars)} ℏ` : "—");
+
+/** An explorer link, or plain text when there is nothing to link to. */
+function Ext({ href, children }: { href: string | null; children: React.ReactNode }) {
+  if (!href) return <>{children}</>;
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className="underline decoration-white/20 underline-offset-4 hover:text-white hover:decoration-white">
+      {children}
+    </a>
+  );
+}
 
 export function PaymentLog() {
   const { key, net } = useNetwork();
@@ -138,13 +152,18 @@ export function PaymentLog() {
                   {relative(row.created_at)}
                 </td>
                 <td className="px-3 py-2.5 font-mono text-xs" title={row.payer ?? undefined}>
-                  {short(row.payer)}
+                  <Ext href={row.payerUrl}>{short(row.payer)}</Ext>
                 </td>
                 <td className="px-3 py-2.5 font-mono text-xs" title={row.pay_to ?? undefined}>
-                  {short(row.pay_to)}
+                  <Ext href={row.payToUrl}>{short(row.pay_to)}</Ext>
+                  {row.pay_to && (
+                    <Link href={`/bazaar/${row.pay_to}`} className="ml-1.5 text-chalk-dim hover:text-white" title="Merchant page">
+                      ⌂
+                    </Link>
+                  )}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono text-xs whitespace-nowrap">
-                  {amount(row.amount, row.asset_symbol)} {row.asset_symbol ?? ""}
+                  {amount(row.amount, row.asset_symbol)} <Ext href={row.assetUrl}>{row.asset_symbol ?? ""}</Ext>
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono text-xs whitespace-nowrap text-chalk-dim">
                   {fee(row.fee_tinybars)}

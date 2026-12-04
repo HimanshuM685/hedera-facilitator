@@ -1,6 +1,9 @@
 /**
- * The Bazaar: a directory of merchants (pay-to addresses) and their x402
+ * The Bazaar: a directory of merchants (pay-to accounts) and their x402
  * endpoints, served in the official @x402/extensions/bazaar discovery shape.
+ *
+ * One catalog per network, in its own tables (`bazaar_*_testnet`,
+ * `bazaar_*_mainnet`): a testnet listing never shares a row with a mainnet one.
  *
  * An endpoint gets into the catalog two ways:
  *   - a payment for it settles through this facilitator (recordSettle), or
@@ -23,9 +26,9 @@ import {
   sanitizeResourceServiceMetadata,
   type DiscoveryResource,
 } from "@x402/extensions/bazaar";
-import { db, ensureSchema } from "./db";
+import { db, ensureSchema, TABLES } from "./db";
 import { syncRegistry } from "./hcs";
-import { isEntityId, NETWORKS, servedNetwork } from "./networks";
+import { isEntityId, isNetworkKey, NETWORKS, networkByCaip2, servedNetworks, type NetworkKey } from "./networks";
 
 export type EndpointStatus = "pending" | "verified" | "mismatch" | "unreachable";
 
@@ -127,16 +130,16 @@ export type CheckResult = {
   network?: string;
 };
 
-/** The `accepts` entries on the one network this deployment serves (HEDERA_NETWORK). */
-const servedAccepts = (accepts: PaymentRequirements[] | undefined) =>
-  (accepts ?? []).filter((a) => a.network === NETWORKS[servedNetwork()].caip2);
+/** The `accepts` entries on one network. */
+const acceptsOn = (accepts: PaymentRequirements[] | undefined, net: NetworkKey) =>
+  (accepts ?? []).filter((a) => a.network === NETWORKS[net].caip2);
 
-/** The core rule: does this 402 pay `payTo` on a network we serve? Pure, so it is tested directly. */
-export function matchPayTo(paymentRequired: PaymentRequired, payTo: string): CheckResult {
+/** The core rule: does this 402 pay `payTo` on `net`? Pure, so it is tested directly. */
+export function matchPayTo(paymentRequired: PaymentRequired, payTo: string, net: NetworkKey): CheckResult {
   const wanted = payTo.toLowerCase();
-  const ours = servedAccepts(paymentRequired.accepts);
+  const ours = acceptsOn(paymentRequired.accepts, net);
   if (ours.length === 0) {
-    return { status: "mismatch", detail: "402 offers no network this facilitator serves", paymentRequired };
+    return { status: "mismatch", detail: `402 offers no ${NETWORKS[net].caip2} payment`, paymentRequired };
   }
   const hit = ours.find((a) => a.payTo?.toLowerCase() === wanted);
   if (!hit) {
@@ -145,8 +148,8 @@ export function matchPayTo(paymentRequired: PaymentRequired, payTo: string): Che
   return { status: "verified", detail: "live 402 pays the claimed account", paymentRequired, network: hit.network };
 }
 
-/** One request: does this URL answer with a 402 that pays `payTo`? */
-async function probe(url: URL, method: string, payTo: string): Promise<CheckResult> {
+/** One request: the endpoint's live PAYMENT-REQUIRED, or why there is none. */
+async function probe(url: URL, method: string): Promise<{ fetched: PaymentRequired } | CheckResult> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -169,13 +172,11 @@ async function probe(url: URL, method: string, payTo: string): Promise<CheckResu
   const header = response.headers.get("payment-required");
   if (!header) return { status: "unreachable", detail: "402 has no PAYMENT-REQUIRED header" };
 
-  let paymentRequired: PaymentRequired;
   try {
-    paymentRequired = decodePaymentRequiredHeader(header);
+    return { fetched: decodePaymentRequiredHeader(header) };
   } catch {
     return { status: "unreachable", detail: "PAYMENT-REQUIRED header is not valid x402" };
   }
-  return matchPayTo(paymentRequired, payTo);
 }
 
 /**
@@ -201,15 +202,27 @@ export const isTransientFailure = (result: CheckResult): boolean =>
 export const isVerdict = (result: CheckResult): boolean =>
   result.status !== "unreachable" || !NOT_A_VERDICT.test(result.detail);
 
-/** Calls the endpoint and checks its live 402 against the claimed pay-to. */
-export async function verifyEndpoint(rawUrl: string, method: string, payTo: string): Promise<CheckResult> {
+/**
+ * Calls the endpoint (one retry on a transient failure) and returns its live
+ * PAYMENT-REQUIRED, or the failure. One fetch serves every network check.
+ */
+export async function fetchPaymentRequired(
+  rawUrl: string,
+  method: string,
+): Promise<{ fetched: PaymentRequired } | CheckResult> {
   const target = await safeTarget(rawUrl);
   if ("error" in target) return { status: "unreachable", detail: target.error };
 
-  const first = await probe(target.url, method, payTo);
-  if (!isTransientFailure(first)) return first;
+  const first = await probe(target.url, method);
+  if ("fetched" in first || !isTransientFailure(first)) return first;
   await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-  return probe(target.url, method, payTo);
+  return probe(target.url, method);
+}
+
+/** Calls the endpoint and checks its live 402 against the claimed pay-to on `net`. */
+export async function verifyEndpoint(rawUrl: string, method: string, payTo: string, net: NetworkKey): Promise<CheckResult> {
+  const got = await fetchPaymentRequired(rawUrl, method);
+  return "fetched" in got ? matchPayTo(got.fetched, payTo, net) : got;
 }
 
 /* ------------------------------------------------------------------ *
@@ -229,13 +242,13 @@ type EndpointRow = {
 const inFlight = new Set<string>();
 
 /** Writes a check outcome onto one row. Throws only if the database does. */
-async function storeCheck(id: string, result: CheckResult): Promise<void> {
+async function storeCheck(net: NetworkKey, id: string, result: CheckResult): Promise<void> {
   const pr = result.paymentRequired;
   const meta = pr?.resource ? sanitizeResourceServiceMetadata(pr.resource) : {};
   const discovery = (pr?.extensions as Record<string, unknown> | undefined)?.bazaar ?? null;
 
   await db().query(
-    `update bazaar_endpoints set
+    `update ${TABLES[net].endpoints} set
        status = $2,
        status_detail = $3,
        last_checked_at = now(),
@@ -258,7 +271,7 @@ async function storeCheck(id: string, result: CheckResult): Promise<void> {
       result.status,
       result.detail,
       result.network ?? null,
-      result.status === "verified" && pr ? JSON.stringify(servedAccepts(pr.accepts)) : null,
+      result.status === "verified" && pr ? JSON.stringify(acceptsOn(pr.accepts, net)) : null,
       meta.serviceName ?? null,
       meta.iconUrl ?? null,
       meta.tags ?? null,
@@ -270,22 +283,29 @@ async function storeCheck(id: string, result: CheckResult): Promise<void> {
   // Mirror the new status onto the network's HCS-2 registry topic. Off the
   // request path and never throws: the ledger copy is a courtesy, the database
   // row is the catalog.
-  background(() => syncRegistry(id));
+  background(() => syncRegistry(net, id));
 }
 
 /** Runs a check and stores the outcome. Never throws. */
-async function checkAndStore(id: string, url: string, method: string, payTo: string): Promise<CheckResult | null> {
-  if (inFlight.has(id)) return null;
-  inFlight.add(id);
+async function checkAndStore(
+  net: NetworkKey,
+  id: string,
+  url: string,
+  method: string,
+  payTo: string,
+): Promise<CheckResult | null> {
+  const key = `${net}:${id}`;
+  if (inFlight.has(key)) return null;
+  inFlight.add(key);
   try {
-    const result = await verifyEndpoint(url, method, payTo);
-    await storeCheck(id, result);
+    const result = await verifyEndpoint(url, method, payTo, net);
+    await storeCheck(net, id, result);
     return result;
   } catch (error) {
     console.error("[bazaar] check failed:", (error as Error).message);
     return null;
   } finally {
-    inFlight.delete(id);
+    inFlight.delete(key);
   }
 }
 
@@ -329,7 +349,7 @@ export function mayClaim(
  * Creates or touches a row. Listing text (name, description, schema, ...) is
  * never taken from here: only storeCheck writes it, from the endpoint's own 402.
  */
-async function upsertEndpoint(fields: {
+async function upsertEndpoint(net: NetworkKey, fields: {
   url: string;
   method: string;
   payTo: string;
@@ -339,9 +359,10 @@ async function upsertEndpoint(fields: {
   proved: boolean;
 }): Promise<{ id: string; check: boolean } | { conflict: string; owned: boolean }> {
   await ensureSchema();
+  const table = TABLES[net].endpoints;
   const existing = (await db().query(
     `select id::text, resource_url, method, pay_to, status, last_checked_at::text, settles_since_check
-       from bazaar_endpoints where resource_url = $1 and method = $2`,
+       from ${table} where resource_url = $1 and method = $2`,
     [fields.url, fields.method],
   )) as EndpointRow[];
   const row = existing[0];
@@ -351,18 +372,26 @@ async function upsertEndpoint(fields: {
   const check = needsCheck(row, fields.payTo);
 
   const rows = (await db().query(
-    `insert into bazaar_endpoints
-       (resource_url, method, pay_to, origin, source, settle_count, settles_since_check)
-     values ($1, $2, $3, $4, $5, $6, $6)
+    `insert into ${table}
+       (resource_url, method, pay_to, network, origin, source, settle_count, settles_since_check)
+     values ($1, $2, $3, $7, $4, $5, $6, $6)
      on conflict (resource_url, method) do update set
        pay_to = excluded.pay_to,
        -- A different pay-to claim must be re-verified before it is shown.
-       status = case when bazaar_endpoints.pay_to = excluded.pay_to then bazaar_endpoints.status else 'pending' end,
-       settle_count = bazaar_endpoints.settle_count + $6,
-       settles_since_check = bazaar_endpoints.settles_since_check + $6,
+       status = case when ${table}.pay_to = excluded.pay_to then ${table}.status else 'pending' end,
+       settle_count = ${table}.settle_count + $6,
+       settles_since_check = ${table}.settles_since_check + $6,
        updated_at = now()
      returning id::text`,
-    [fields.url, fields.method, fields.payTo, new URL(fields.url).origin, fields.source, fields.countSettle ? 1 : 0],
+    [
+      fields.url,
+      fields.method,
+      fields.payTo,
+      new URL(fields.url).origin,
+      fields.source,
+      fields.countSettle ? 1 : 0,
+      NETWORKS[net].caip2,
+    ],
   )) as { id: string }[];
   return { id: rows[0]!.id, check };
 }
@@ -373,6 +402,8 @@ async function upsertEndpoint(fields: {
  */
 export async function recordSettle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<void> {
   try {
+    const net = networkByCaip2(requirements.network)?.key;
+    if (!net) return;
     const discovered = extractDiscoveryInfo(payload, requirements);
     const rawUrl = discovered?.resourceUrl ?? payload.resource?.url;
     if (!rawUrl) return;
@@ -392,7 +423,7 @@ export async function recordSettle(payload: PaymentPayload, requirements: Paymen
     // Payer-supplied metadata (resource description, bazaar extension) is not
     // stored: the payer is not the merchant. The listing text comes from the
     // endpoint's own 402 when it is checked.
-    const stored = await upsertEndpoint({ url: endpoint, method, payTo, source: "settle", countSettle: true, proved: false });
+    const stored = await upsertEndpoint(net, { url: endpoint, method, payTo, source: "settle", countSettle: true, proved: false });
     if ("conflict" in stored) {
       // A verified listing for someone else: the payment stands, it just does
       // not re-label their listing.
@@ -400,14 +431,14 @@ export async function recordSettle(payload: PaymentPayload, requirements: Paymen
       // The row names a different pay-to but is not verified for it. Move it
       // only if the live 402 proves this one.
       background(async () => {
-        const result = await verifyEndpoint(endpoint, method, payTo);
+        const result = await verifyEndpoint(endpoint, method, payTo, net);
         if (result.status !== "verified") return;
-        const claimed = await upsertEndpoint({ url: endpoint, method, payTo, source: "settle", countSettle: true, proved: true });
-        if ("id" in claimed) await storeCheck(claimed.id, result);
+        const claimed = await upsertEndpoint(net, { url: endpoint, method, payTo, source: "settle", countSettle: true, proved: true });
+        if ("id" in claimed) await storeCheck(net, claimed.id, result);
       });
       return;
     }
-    if (stored.check) background(() => checkAndStore(stored.id, endpoint, method, payTo));
+    if (stored.check) background(() => checkAndStore(net, stored.id, endpoint, method, payTo));
   } catch (error) {
     console.error("[bazaar] could not record settle:", (error as Error).message);
   }
@@ -418,6 +449,8 @@ export const PROBE_METHODS: readonly string[] = ["GET", "POST"];
 
 export type RegisterInput = {
   payTo: string;
+  /** Which catalog: `testnet` or `mainnet`. Empty = every served network whose accepts pay `payTo`. */
+  network?: NetworkKey | "";
   name?: string;
   website?: string;
   endpoints: (string | { url: string; method?: string })[];
@@ -425,7 +458,8 @@ export type RegisterInput = {
 
 export type RegisterResult = {
   merchant: { payTo: string; name: string | null; website: string | null };
-  endpoints: { url: string; method: string; status: EndpointStatus; detail: string }[];
+  /** `networks`: the catalogs the endpoint is now listed in. */
+  endpoints: { url: string; method: string; status: EndpointStatus; detail: string; networks: NetworkKey[] }[];
 };
 
 /** Validates a registration body. Returns an error message, or the normalised input. */
@@ -455,6 +489,10 @@ export function parseRegistration(body: unknown): { error: string } | { input: R
     }
     endpoints.push({ url, method });
   }
+  if (b.network !== undefined && b.network !== "" && !isNetworkKey(b.network)) {
+    return { error: "`network` must be `testnet` or `mainnet` (or omitted for both)." };
+  }
+  const network = isNetworkKey(b.network) ? b.network : "";
   const name = typeof b.name === "string" && isValidServiceName(b.name) ? b.name : "";
   let website = "";
   if (typeof b.website === "string" && b.website) {
@@ -465,7 +503,7 @@ export function parseRegistration(body: unknown): { error: string } | { input: R
       return { error: "`website` must be a URL." };
     }
   }
-  return { input: { payTo: b.payTo.toLowerCase(), name, website, endpoints } };
+  return { input: { payTo: b.payTo.toLowerCase(), network, name, website, endpoints } };
 }
 
 /**
@@ -474,13 +512,19 @@ export function parseRegistration(body: unknown): { error: string } | { input: R
  * unauthenticated, so anyone can trigger this — and anyone can make a merchant's
  * rate limiter answer 429 for a moment. The scheduled sweep handles real outages.
  */
-async function refreshOwnEndpoint(url: string, method: string, payTo: string, result: CheckResult): Promise<void> {
+async function refreshOwnEndpoint(
+  net: NetworkKey,
+  url: string,
+  method: string,
+  payTo: string,
+  result: CheckResult,
+): Promise<void> {
   if (!isVerdict(result)) return;
   const rows = (await db().query(
-    `select id::text from bazaar_endpoints where resource_url = $1 and method = $2 and pay_to = $3`,
+    `select id::text from ${TABLES[net].endpoints} where resource_url = $1 and method = $2 and pay_to = $3`,
     [url, method, payTo],
   )) as { id: string }[];
-  if (rows[0]) await storeCheck(rows[0].id, result);
+  if (rows[0]) await storeCheck(net, rows[0].id, result);
 }
 
 /**
@@ -514,33 +558,49 @@ export async function registerMerchant(input: Required<RegisterInput>): Promise<
     ).values(),
   ];
 
+  const nets = input.network ? [input.network] : servedNetworks();
+
   const endpoints = await Promise.all(
     unique.map(async (entry) => {
-      const { url: raw, method } = entry;
-      const target = await safeTarget(raw);
-      if ("error" in target) return { url: raw, method: method!, status: "unreachable" as const, detail: target.error };
+      const method = entry.method ?? "GET";
+      const target = await safeTarget(entry.url);
+      if ("error" in target) {
+        return { url: entry.url, method, status: "unreachable" as const, detail: target.error, networks: [] };
+      }
       const url = `${target.url.origin}${target.url.pathname}`;
 
-      const result = await verifyEndpoint(url, method!, input.payTo);
-      if (result.status !== "verified") {
-        // An unproven claim gets no row of its own and may not touch anyone
-        // else's; the merchant's own rows are still refreshed, so a listing that
-        // has stopped answering correctly drops out.
-        await refreshOwnEndpoint(url, method!, input.payTo, result);
-        return { url, method: method!, status: result.status, detail: result.detail };
+      // One call to the endpoint, then its 402 is matched per network: an
+      // endpoint can sell on testnet and mainnet (two accepts, two accounts).
+      const got = await fetchPaymentRequired(url, method);
+      const listed: NetworkKey[] = [];
+      let last: CheckResult = "fetched" in got ? { status: "mismatch", detail: "no network matched" } : got;
+      for (const net of nets) {
+        const result = "fetched" in got ? matchPayTo(got.fetched, input.payTo, net) : got;
+        if (result.status !== "verified") {
+          // An unproven claim gets no row of its own and may not touch anyone
+          // else's; the merchant's own rows are still refreshed, so a listing
+          // that has stopped answering correctly drops out.
+          await refreshOwnEndpoint(net, url, method, input.payTo, result);
+          if (listed.length === 0) last = result;
+          continue;
+        }
+        const stored = await upsertEndpoint(net, {
+          url,
+          method,
+          payTo: input.payTo,
+          source: "register",
+          countSettle: false,
+          proved: true,
+        });
+        if ("conflict" in stored) {
+          if (listed.length === 0) last = { status: "mismatch", detail: stored.conflict };
+          continue;
+        }
+        await storeCheck(net, stored.id, result);
+        listed.push(net);
+        last = result;
       }
-
-      const stored = await upsertEndpoint({
-        url,
-        method: method!,
-        payTo: input.payTo,
-        source: "register",
-        countSettle: false,
-        proved: true,
-      });
-      if ("conflict" in stored) return { url, method: method!, status: "mismatch" as const, detail: stored.conflict };
-      await storeCheck(stored.id, result);
-      return { url, method: method!, status: result.status, detail: result.detail };
+      return { url, method, status: last.status, detail: last.detail, networks: listed };
     }),
   );
 
@@ -552,14 +612,17 @@ export async function registerMerchant(input: Required<RegisterInput>): Promise<
   // already serve.
   // ponytail: no owner proof. Signed registrations (payTo's key) if merchants
   // need a custom name or an off-origin website.
-  const verifiedOrigins = new Set(endpoints.filter((e) => e.status === "verified").map((e) => new URL(e.url).origin));
+  const verified = endpoints.filter((e) => e.status === "verified");
+  const verifiedOrigins = new Set(verified.map((e) => new URL(e.url).origin));
   const website = verifiedOrigins.has(input.website) ? input.website : "";
   if (website) {
-    await db().query(
-      `insert into bazaar_merchants (pay_to, website) values ($1, $2)
-       on conflict (pay_to) do update set website = $2, updated_at = now()`,
-      [input.payTo, website],
-    );
+    for (const net of new Set(verified.flatMap((e) => e.networks))) {
+      await db().query(
+        `insert into ${TABLES[net].merchants} (pay_to, website) values ($1, $2)
+         on conflict (pay_to) do update set website = $2, updated_at = now()`,
+        [input.payTo, website],
+      );
+    }
   }
 
   return {
@@ -580,15 +643,17 @@ export async function registerMerchant(input: Required<RegisterInput>): Promise<
  */
 export function refreshStale(limit = 5): void {
   background(async () => {
-    const rows = (await db().query(
-      `select id::text, resource_url, method, pay_to from bazaar_endpoints
-        where (status = 'verified' and (last_checked_at is null or last_checked_at < now() - interval '1 day'))
-           or (status in ('unreachable', 'pending')
-               and (last_checked_at is null or last_checked_at < now() - interval '1 hour'))
-        order by last_checked_at nulls first limit $1`,
-      [limit],
-    )) as Pick<EndpointRow, "id" | "resource_url" | "method" | "pay_to">[];
-    await Promise.all(rows.map((r) => checkAndStore(r.id, r.resource_url, r.method, r.pay_to)));
+    for (const net of servedNetworks()) {
+      const rows = (await db().query(
+        `select id::text, resource_url, method, pay_to from ${TABLES[net].endpoints}
+          where (status = 'verified' and (last_checked_at is null or last_checked_at < now() - interval '1 day'))
+             or (status in ('unreachable', 'pending')
+                 and (last_checked_at is null or last_checked_at < now() - interval '1 hour'))
+          order by last_checked_at nulls first limit $1`,
+        [limit],
+      )) as Pick<EndpointRow, "id" | "resource_url" | "method" | "pay_to">[];
+      await Promise.all(rows.map((r) => checkAndStore(net, r.id, r.resource_url, r.method, r.pay_to)));
+    }
   });
 }
 
@@ -635,18 +700,24 @@ export function toDiscoveryResource(row: Row): DiscoveryResource {
 
 export type ListFilters = { payTo?: string; network?: string; type?: string; limit: number; offset: number; query?: string };
 
+/**
+ * Verified endpoints in the official discovery shape. `network` (CAIP-2) reads
+ * one network's catalog; without it, every served network's catalog is read
+ * and merged — the tables stay separate, only this read combines them.
+ */
 export async function listVerified(f: ListFilters): Promise<{ rows: Row[]; total: number }> {
   await ensureSchema();
+  if (f.type && f.type !== "http") return { rows: [], total: 0 };
+  const only = f.network ? networkByCaip2(f.network)?.key : undefined;
+  if (f.network && !only) return { rows: [], total: 0 };
+  const nets = only ? [only] : servedNetworks();
+  if (nets.length === 0) return { rows: [], total: 0 };
+
   const where = ["status = 'verified'"];
   const params: unknown[] = [];
-  if (f.type && f.type !== "http") return { rows: [], total: 0 };
   if (f.payTo) {
     params.push(f.payTo.toLowerCase());
     where.push(`pay_to = $${params.length}`);
-  }
-  if (f.network) {
-    params.push(f.network);
-    where.push(`network = $${params.length}`);
   }
   if (f.query) {
     params.push(`%${f.query.replace(/[%_\\]/g, (c) => `\\${c}`)}%`);
@@ -656,82 +727,185 @@ export async function listVerified(f: ListFilters): Promise<{ rows: Row[]; total
     );
   }
   const clause = where.join(" and ");
+  // Table names come from TABLES (literals), so the union is safe to build.
+  const union = nets.map((net) => `select ${COLUMNS} from ${TABLES[net].endpoints} where ${clause}`).join(" union all ");
   const [rows, count] = await Promise.all([
     db().query(
-      `select ${COLUMNS} from bazaar_endpoints where ${clause}
+      `select * from (${union}) all_endpoints
         order by settle_count desc, verified_at desc limit $${params.length + 1} offset $${params.length + 2}`,
       [...params, f.limit, f.offset],
     ),
-    db().query(`select count(*)::int as total from bazaar_endpoints where ${clause}`, params),
+    db().query(`select count(*)::int as total from (${union}) all_endpoints`, params),
   ]);
   return { rows: rows as Row[], total: Number(count[0]?.total ?? 0) };
 }
 
+/** Settled volume in one asset. Amounts are base units; the asset says which decimals. */
+export type Turnover = { asset: string; symbol: string | null; volume: string; payments: number; avgTicket: string };
+
 export type MerchantSummary = {
   payTo: string;
+  network: NetworkKey;
   name: string | null;
   website: string | null;
   iconUrl: string | null;
-  /** Every network this merchant has a verified endpoint on. */
-  networks: string[];
   endpointCount: number;
-  settleCount: number;
+  /** Successful payments to this merchant settled here, from the payment log. */
+  payments: number;
+  uniquePayers: number;
+  /** Per asset: USDC and HBAR are never summed together. */
+  turnover: Turnover[];
+  lastPaidAt: string | null;
   lastVerifiedAt: string | null;
 };
 
+const turnoverOf = (rows: Record<string, unknown>[]): Turnover[] =>
+  rows.map((r) => ({
+    asset: String(r.asset),
+    symbol: (r.asset_symbol as string | null) ?? null,
+    volume: String(r.volume ?? "0"),
+    payments: Number(r.payments ?? 0),
+    avgTicket: String(r.avg_ticket ?? "0"),
+  }));
+
 /**
- * One card per merchant (pay-to) with at least one verified endpoint.
- * `payTo` narrows it to a single merchant in SQL, so the 200 cap never hides one.
+ * One card per merchant (pay-to) with at least one verified endpoint on `net`,
+ * with turnover read from that network's payment log. `payTo` narrows it in
+ * SQL, so the 200 cap never hides one.
  */
-export async function listMerchants(filter: { network?: string; payTo?: string } = {}): Promise<MerchantSummary[]> {
+export async function listMerchants(net: NetworkKey, filter: { payTo?: string } = {}): Promise<MerchantSummary[]> {
   await ensureSchema();
-  const where = ["e.status = 'verified'"];
+  const t = TABLES[net];
   const params: unknown[] = [];
-  if (filter.network) {
-    params.push(filter.network);
-    where.push(`e.network = $${params.length}`);
-  }
+  let only = "";
   if (filter.payTo) {
     params.push(filter.payTo.toLowerCase());
-    where.push(`e.pay_to = $${params.length}`);
+    only = `and e.pay_to = $${params.length}`;
   }
-  const rows = (await db().query(
+  const merchants = (await db().query(
     `select e.pay_to,
-            coalesce(m.name, max(e.service_name))       as name,
-            coalesce(m.website, min(e.origin))          as website,
-            max(e.icon_url)                             as icon_url,
-            array_agg(distinct e.network) filter (where e.network is not null) as networks,
-            count(*)::int                               as endpoint_count,
-            sum(e.settle_count)::int                    as settle_count,
-            max(e.verified_at)                          as last_verified_at
-       from bazaar_endpoints e
-       left join bazaar_merchants m on m.pay_to = e.pay_to
-      where ${where.join(" and ")}
+            coalesce(m.name, max(e.service_name))  as name,
+            coalesce(m.website, min(e.origin))     as website,
+            max(e.icon_url)                        as icon_url,
+            count(*)::int                          as endpoint_count,
+            max(e.verified_at)                     as last_verified_at
+       from ${t.endpoints} e
+       left join ${t.merchants} m on m.pay_to = e.pay_to
+      where e.status = 'verified' ${only}
       group by e.pay_to, m.name, m.website
-      order by sum(e.settle_count) desc, max(e.verified_at) desc
       limit 200`,
     params,
   )) as Record<string, unknown>[];
-  return rows.map((r) => ({
-    payTo: String(r.pay_to),
-    name: (r.name as string | null) ?? null,
-    website: (r.website as string | null) ?? null,
-    iconUrl: (r.icon_url as string | null) ?? null,
-    networks: (r.networks as string[] | null) ?? [],
-    endpointCount: Number(r.endpoint_count ?? 0),
-    settleCount: Number(r.settle_count ?? 0),
-    lastVerifiedAt: (r.last_verified_at as string | null) ?? null,
-  }));
+  if (merchants.length === 0) return [];
+
+  const payTos = merchants.map((m) => String(m.pay_to));
+  const [totals, turnover] = (await Promise.all([
+    db().query(
+      `select pay_to, count(*)::int as payments, count(distinct payer)::int as unique_payers, max(created_at) as last_paid_at
+         from ${t.payments} where kind = 'settle' and ok and pay_to = any($1) group by pay_to`,
+      [payTos],
+    ),
+    db().query(
+      `select pay_to, asset, max(asset_symbol) as asset_symbol, sum(amount)::text as volume,
+              count(*)::int as payments, round(avg(amount))::text as avg_ticket
+         from ${t.payments} where kind = 'settle' and ok and pay_to = any($1) group by pay_to, asset`,
+      [payTos],
+    ),
+  ])) as [Record<string, unknown>[], Record<string, unknown>[]];
+
+  return merchants
+    .map((r) => {
+      const payTo = String(r.pay_to);
+      const tot = totals.find((x) => x.pay_to === payTo);
+      return {
+        payTo,
+        network: net,
+        name: (r.name as string | null) ?? null,
+        website: (r.website as string | null) ?? null,
+        iconUrl: (r.icon_url as string | null) ?? null,
+        endpointCount: Number(r.endpoint_count ?? 0),
+        payments: Number(tot?.payments ?? 0),
+        uniquePayers: Number(tot?.unique_payers ?? 0),
+        turnover: turnoverOf(turnover.filter((x) => x.pay_to === payTo)),
+        lastPaidAt: (tot?.last_paid_at as string | null) ?? null,
+        lastVerifiedAt: (r.last_verified_at as string | null) ?? null,
+      };
+    })
+    .sort((a, b) => b.payments - a.payments || String(b.lastVerifiedAt).localeCompare(String(a.lastVerifiedAt)));
 }
 
-export async function getMerchant(payTo: string): Promise<{ merchant: MerchantSummary; endpoints: Row[] } | null> {
+/** Per-endpoint usage: how often it was paid, in what, and the average ticket. */
+export type EndpointStats = { uses: number; turnover: Turnover[]; lastPaidAt: string | null };
+
+/** A settled payment, for the merchant page's recent list. */
+export type RecentPayment = {
+  txId: string;
+  payer: string | null;
+  asset: string | null;
+  symbol: string | null;
+  amount: string | null;
+  resource: string | null;
+  createdAt: string;
+};
+
+/**
+ * One merchant on one network: card, verified endpoints with their usage, and
+ * the latest payments. Everything comes from the database — the payment log is
+ * the record of what settled here, so no mirror call is needed.
+ */
+export async function getMerchant(
+  net: NetworkKey,
+  payTo: string,
+): Promise<{ merchant: MerchantSummary; endpoints: (Row & { stats: EndpointStats })[]; recent: RecentPayment[] } | null> {
   const wanted = payTo.toLowerCase();
   const [merchants, { rows }] = await Promise.all([
-    listMerchants({ payTo: wanted }),
-    listVerified({ payTo: wanted, limit: MAX_MERCHANT_ENDPOINTS, offset: 0 }),
+    listMerchants(net, { payTo: wanted }),
+    listVerified({ payTo: wanted, network: NETWORKS[net].caip2, limit: MAX_MERCHANT_ENDPOINTS, offset: 0 }),
   ]);
   if (!merchants[0] || rows.length === 0) return null;
-  return { merchant: merchants[0], endpoints: rows };
+
+  const t = TABLES[net].payments;
+  // A payment's `resource` is the URL the payer called, query string included;
+  // an endpoint is catalogued without it, so they are matched on the path.
+  const [usage, recent] = (await Promise.all([
+    db().query(
+      `select split_part(resource, '?', 1) as endpoint, asset, max(asset_symbol) as asset_symbol,
+              sum(amount)::text as volume, count(*)::int as payments, round(avg(amount))::text as avg_ticket,
+              max(created_at)::text as last_paid_at
+         from ${t} where kind = 'settle' and ok and pay_to = $1
+        group by 1, asset`,
+      [wanted],
+    ),
+    db().query(
+      `select tx_hash, payer, asset, asset_symbol, amount::text, resource, created_at
+         from ${t} where kind = 'settle' and ok and pay_to = $1 and tx_hash is not null
+        order by created_at desc limit 20`,
+      [wanted],
+    ),
+  ])) as [Record<string, unknown>[], Record<string, unknown>[]];
+
+  const endpoints = rows.map((row) => {
+    const mine = usage.filter((u) => u.endpoint === row.resource_url);
+    const last = mine.map((u) => String(u.last_paid_at)).sort().at(-1) ?? null;
+    return {
+      ...row,
+      stats: { uses: mine.reduce((n, u) => n + Number(u.payments ?? 0), 0), turnover: turnoverOf(mine), lastPaidAt: last },
+    };
+  });
+
+  return {
+    merchant: merchants[0],
+    endpoints,
+    recent: recent.map((r) => ({
+      txId: String(r.tx_hash),
+      payer: (r.payer as string | null) ?? null,
+      asset: (r.asset as string | null) ?? null,
+      symbol: (r.asset_symbol as string | null) ?? null,
+      amount: (r.amount as string | null) ?? null,
+      resource: (r.resource as string | null) ?? null,
+      createdAt: String(r.created_at),
+    })),
+  };
 }
 
 export type { Row as BazaarRow };

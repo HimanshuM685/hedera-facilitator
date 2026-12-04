@@ -394,15 +394,25 @@ await check("bazaar lists an endpoint only when its 402 pays the claimed account
     accepts: [{ scheme: "exact", network: NETWORKS.testnet.caip2, asset: USDC_TESTNET.id, amount: "10000", payTo: MERCHANT, maxTimeoutSeconds: 60, extra: {} }],
   } as unknown as Parameters<typeof bazaar.matchPayTo>[0];
 
-  assert.equal(bazaar.matchPayTo(paymentRequired, MERCHANT).status, "verified");
-  assert.equal(bazaar.matchPayTo(paymentRequired, MERCHANT_B).status, "mismatch");
+  assert.equal(bazaar.matchPayTo(paymentRequired, MERCHANT, "testnet").status, "verified");
+  assert.equal(bazaar.matchPayTo(paymentRequired, MERCHANT_B, "testnet").status, "mismatch");
 
-  // Right account, but on a network we do not serve: not ours to list. That
-  // includes the other Hedera network — one deployment serves one.
-  for (const network of ["hedera:previewnet", "hedera:mainnet"]) {
-    const other = { ...paymentRequired, accepts: [{ ...paymentRequired.accepts[0]!, network }] };
-    assert.equal(bazaar.matchPayTo(other as typeof paymentRequired, MERCHANT).status, "mismatch", network);
-  }
+  // Each network has its own catalog: a testnet 402 never lists on mainnet.
+  assert.equal(bazaar.matchPayTo(paymentRequired, MERCHANT, "mainnet").status, "mismatch");
+  const previewnet = { ...paymentRequired, accepts: [{ ...paymentRequired.accepts[0]!, network: "hedera:previewnet" }] };
+  assert.equal(bazaar.matchPayTo(previewnet as typeof paymentRequired, MERCHANT, "testnet").status, "mismatch");
+
+  // One 402 selling on both networks (two accounts) lists on each, under each account.
+  const both = {
+    ...paymentRequired,
+    accepts: [
+      paymentRequired.accepts[0]!,
+      { ...paymentRequired.accepts[0]!, network: NETWORKS.mainnet.caip2, asset: USDC_MAINNET.id, payTo: MERCHANT_B },
+    ],
+  } as typeof paymentRequired;
+  assert.equal(bazaar.matchPayTo(both, MERCHANT, "testnet").status, "verified");
+  assert.equal(bazaar.matchPayTo(both, MERCHANT_B, "mainnet").status, "verified");
+  assert.equal(bazaar.matchPayTo(both, MERCHANT, "mainnet").status, "mismatch");
 });
 
 await check("bazaar registration input is validated", () => {
@@ -423,6 +433,10 @@ await check("bazaar registration input is validated", () => {
   assert.equal(ok.input.website, "https://acme.example");
   assert.equal(ok.input.payTo, MERCHANT);
   assert.deepEqual(ok.input.endpoints[1], { url: "https://acme.example/x402/report", method: "POST" });
+  assert.equal(ok.input.network, "", "no network = every served network");
+  const onMainnet = bazaar.parseRegistration({ payTo: MERCHANT, network: "mainnet", endpoints: ["https://a.example/x"] });
+  assert.ok("input" in onMainnet && onMainnet.input.network === "mainnet");
+  assert.ok("error" in bazaar.parseRegistration({ payTo: MERCHANT, network: "previewnet", endpoints: ["https://a.example/x"] }));
 });
 
 // `new URL()` normalises the host, so a dotted-quad regex never saw the hex form
@@ -565,31 +579,74 @@ await check("network and range keys are own keys, not inherited ones", async () 
   assert.equal(isStatsRange("7d"), true);
 });
 
-await check("the HCS registry is off unless a valid topic is configured, and only on the served network", () => {
-  delete process.env.HCS_TOPIC_ID;
-  assert.equal(hcs.registryTopic("testnet"), undefined);
-  process.env.HCS_TOPIC_ID = "not-a-topic";
-  assert.equal(hcs.registryTopic("testnet"), undefined);
-  process.env.HCS_TOPIC_ID = "0.0.7777";
-  assert.equal(hcs.registryTopic("testnet"), "0.0.7777");
-  assert.equal(hcs.registryTopic("mainnet"), undefined, "testnet is served by default");
-  delete process.env.HCS_TOPIC_ID;
+await check("the HCS registry topic lives in the database, per served network", async () => {
+  const { put, clearMemoryCache } = await import("../lib/cache");
+  process.env.HEDERA_TESTNET_ACCOUNT_ID = "0.0.5001";
+  clearMemoryCache();
+  assert.equal(await hcs.registryTopic("testnet"), undefined, "nothing stored yet");
+  await put("testnet", "hcs_topic", "not-a-topic", null);
+  assert.equal(await hcs.registryTopic("testnet"), undefined, "junk is ignored");
+  await hcs.setRegistryTopic("testnet", "0.0.7777");
+  assert.equal(await hcs.registryTopic("testnet"), "0.0.7777");
+  await put("mainnet", "hcs_topic", "0.0.8888", null);
+  assert.equal(await hcs.registryTopic("mainnet"), undefined, "mainnet is not served without its account id");
+  delete process.env.HEDERA_TESTNET_ACCOUNT_ID;
+  clearMemoryCache();
 });
 
-// One fee-payer account means one network; requests for the other never reach the guards.
-await check("HEDERA_NETWORK picks the one served network", async () => {
-  const { servedNetwork } = await import("../lib/networks");
+// Both networks from one URL: each is served when its fee-payer account is set.
+await check("a network is served exactly when its account id is set", async () => {
+  const { servedNetworks } = await import("../lib/networks");
   const { networkKeyForCaip2 } = await import("../lib/facilitator");
-  delete process.env.HEDERA_NETWORK;
-  assert.equal(servedNetwork(), "testnet");
-  assert.equal(networkKeyForCaip2("hedera:testnet"), "testnet");
-  assert.equal(networkKeyForCaip2("hedera:mainnet"), undefined);
-  process.env.HEDERA_NETWORK = "mainnet";
-  assert.equal(networkKeyForCaip2("hedera:mainnet"), "mainnet");
+  delete process.env.HEDERA_TESTNET_ACCOUNT_ID;
+  delete process.env.HEDERA_MAINNET_ACCOUNT_ID;
+  assert.deepEqual(servedNetworks(), []);
   assert.equal(networkKeyForCaip2("hedera:testnet"), undefined);
-  process.env.HEDERA_NETWORK = "previewnet";
-  assert.throws(() => servedNetwork());
-  delete process.env.HEDERA_NETWORK;
+  process.env.HEDERA_TESTNET_ACCOUNT_ID = "0.0.5001";
+  assert.deepEqual(servedNetworks(), ["testnet"]);
+  assert.equal(networkKeyForCaip2("hedera:mainnet"), undefined);
+  process.env.HEDERA_MAINNET_ACCOUNT_ID = "0.0.9001";
+  assert.deepEqual(servedNetworks(), ["testnet", "mainnet"]);
+  assert.equal(networkKeyForCaip2("hedera:testnet"), "testnet");
+  assert.equal(networkKeyForCaip2("hedera:mainnet"), "mainnet");
+  assert.equal(networkKeyForCaip2("hedera:previewnet"), undefined);
+  delete process.env.HEDERA_TESTNET_ACCOUNT_ID;
+  delete process.env.HEDERA_MAINNET_ACCOUNT_ID;
+});
+
+await check("every table is per network, and the two sets never overlap", async () => {
+  const { TABLES } = await import("../lib/db");
+  const testnet = Object.values(TABLES.testnet);
+  const mainnet = Object.values(TABLES.mainnet);
+  assert.ok(testnet.every((t) => t.endsWith("_testnet")), testnet.join());
+  assert.ok(mainnet.every((t) => t.endsWith("_mainnet")), mainnet.join());
+  assert.equal(new Set([...testnet, ...mainnet]).size, testnet.length + mainnet.length);
+  for (const t of [...testnet, ...mainnet]) assert.match(t, /^[a-z_]+$/, "a table name is a plain identifier");
+});
+
+await check("the cache serves a fresh value without refetching, and refetches when it expires", async () => {
+  const { cached, clearMemoryCache } = await import("../lib/cache");
+  clearMemoryCache();
+  let calls = 0;
+  const fetchOnce = async () => String(++calls);
+  assert.equal(await cached("testnet", "k", 60_000, fetchOnce), "1");
+  assert.equal(await cached("testnet", "k", 60_000, fetchOnce), "1", "served from cache");
+  assert.equal(await cached("mainnet", "k", 60_000, fetchOnce), "2", "networks never share an entry");
+  assert.equal(await cached("testnet", "forever", null, fetchOnce), "3");
+  assert.equal(await cached("testnet", "forever", null, fetchOnce), "3", "immutable entries never expire");
+  assert.equal(await cached("testnet", "gone", -1, fetchOnce), "4");
+  assert.equal(await cached("testnet", "gone", -1, fetchOnce), "5", "an expired entry is refetched");
+  clearMemoryCache();
+});
+
+await check("amounts format per asset, never mixing decimals", async () => {
+  const { formatAmount, explorerTokenUrl, explorerTxUrl } = await import("../lib/networks");
+  assert.equal(formatAmount("10000", "USDC"), "0.01 USDC");
+  assert.equal(formatAmount("1000000", "HBAR"), "0.01 HBAR");
+  assert.equal(formatAmount(null, "USDC"), "—");
+  assert.equal(explorerTokenUrl("testnet", "0.0.429274"), "https://hashscan.io/testnet/token/0.0.429274");
+  assert.equal(explorerTokenUrl("mainnet", "0.0.0"), "https://hashscan.io/mainnet");
+  assert.match(explorerTxUrl("mainnet", "0.0.5@1.2"), /^https:\/\/hashscan\.io\/mainnet\/transaction\//);
 });
 
 await check("raw hex keys read as ECDSA, DER keys keep their own type", async () => {

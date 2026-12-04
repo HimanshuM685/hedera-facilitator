@@ -3,7 +3,7 @@ The same code that serves this site, run with your own fee account.
 ## What you need
 
 - Node 22+ and pnpm.
-- A Hedera account on the network you serve, funded with HBAR for fees. On testnet, create one at [portal.hedera.com](https://portal.hedera.com). **Its key signs transactions — treat it as a hot wallet.** It cannot move customer funds.
+- A Hedera account per network you serve, both created with the same key, funded with HBAR for fees. Testnet accounts and HBAR are free at [portal.hedera.com](https://portal.hedera.com). On testnet, create one at [portal.hedera.com](https://portal.hedera.com). **Its key signs transactions — treat it as a hot wallet.** It cannot move customer funds.
 - Optional: a Postgres URL (Neon or any) for the public log and the Bazaar. Without it payments still settle; the log and Bazaar stay empty.
 - Optional: a WalletConnect project id (free at [cloud.reown.com](https://cloud.reown.com)) for the `/test` page.
 
@@ -12,7 +12,7 @@ The same code that serves this site, run with your own fee account.
 <NetCode lang="bash">
 {`git clone <this repo> && cd hedera-facilitator
 pnpm install
-cp .env.example .env    # set HEDERA_ACCOUNT_ID and HEDERA_PRIVATE_KEY
+cp .env.example .env    # set HEDERA_PRIVATE_KEY and the account ids
 pnpm verify-assets      # checks the token list against the mirror node
 pnpm test               # guard logic, no network needed
 pnpm dev                # http://localhost:3000`}
@@ -22,21 +22,20 @@ pnpm dev                # http://localhost:3000`}
 
 | Variable | | Notes |
 | --- | --- | --- |
-| `HEDERA_ACCOUNT_ID` | **required** | `0.0.x`, the fee payer. |
-| `HEDERA_PRIVATE_KEY` | **required** | Hex (read as ECDSA) or DER (any type). Never logged, never returned. |
-| `HEDERA_NETWORK` | `testnet` | `testnet` or `mainnet`. One account serves one network — Hedera accounts are per network. `mainnet` is the switch to real money. |
-| `DATABASE_URL` | optional | Postgres for the log and the Bazaar; tables are created on first use. |
-| `HCS_TOPIC_ID` | optional | HCS-2 registry topic, from `pnpm hcs:init`. |
-| `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. Required when `HCS_TOPIC_ID` is set: no registry entry is published without it. |
+| `HEDERA_PRIVATE_KEY` | **required** | One key for both fee-payer accounts: create both with it. Hex (read as ECDSA) or DER. Never logged, never returned. |
+| `HEDERA_TESTNET_ACCOUNT_ID` | **required** for testnet | `0.0.x`, the testnet fee payer. |
+| `HEDERA_MAINNET_ACCOUNT_ID` | **required** for mainnet | `0.0.x`, the mainnet fee payer. Empty = testnet only. |
+| `DATABASE_URL` | optional | Postgres for the log, the Bazaar, the ledger cache and the HCS topic ids. Every table is per network. |
+| `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | optional | Enables HashPack on `/test`. |
 
-That is all. Guard thresholds (dust floors, fee cap, rate limits, balance floor) are the `LIMITS` constant in `lib/guards.ts` — edit it there. To serve both networks, run two deployments.
+That is all. Guard thresholds (dust floors, fee cap, rate limits, balance floor) are the `LIMITS` constant in `lib/guards.ts` — edit it there. Both networks are served from one deployment; each gets its own tables (`payments_testnet` / `payments_mainnet`, `bazaar_*_testnet` / `bazaar_*_mainnet`, `cache_testnet` / `cache_mainnet`).
 
 ## Checking it works
 
 <NetCode lang="bash">
 {`curl -s localhost:3000/health | jq     # fee account funded, mirror reachable
-curl -s localhost:3000/supported | jq  # served network, extra.feePayer
+curl -s localhost:3000/supported | jq  # both networks, each with extra.feePayer
 pnpm smoke                             # a real testnet payment, end to end`}
 </NetCode>
 
@@ -45,10 +44,11 @@ pnpm smoke                             # a real testnet payment, end to end`}
 ## Publishing the registry
 
 <NetCode lang="bash">
-{`pnpm hcs:init   # creates the HCS-2 topic on HEDERA_NETWORK, registers the facilitator`}
+{`pnpm hcs:init                      # testnet topic, stored in cache_testnet
+pnpm hcs:init -- --network=mainnet  # mainnet topic, stored in cache_mainnet`}
 </NetCode>
 
-Add the printed `HCS_TOPIC_ID` line to your environment. See [HCS-2 registry](/docs/hcs-registry).
+The topic ids are stored in the database, so there is nothing to add to your environment. See [HCS-2 registry](/docs/hcs-registry).
 
 ## Changing the allowlist
 
@@ -75,3 +75,7 @@ Works as-is (`vercel.json` is included). Concurrent instances keep their own rat
 ## Running without the website
 
 Delete `app/page.tsx`, `app/docs`, `app/logs`, `app/test`, `app/bazaar`, `components/`, `content/`, `mdx-components.tsx` and `lib/docs-nav.ts`, and reduce `app/layout.tsx` to a bare document. Nothing in `lib/` depends on the website.
+
+## The database is a cache
+
+Ledger data does not change once it reaches consensus, so it is read once and kept. Page views — the log, stats, the Bazaar, merchant pages — read only Postgres. The fee each settlement cost is read from the mirror node once and stored with the payment. Live values (a fee payer's balance, the latest block) are cached for 30 seconds, so `/health` and the settle balance check do not call the mirror node per request.

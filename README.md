@@ -9,7 +9,7 @@ It is built on [`@x402/hedera`](https://www.npmjs.com/package/@x402/hedera), the
 | | |
 | --- | --- |
 | **Assets** | USDC (Circle, HTS) and HBAR. |
-| **Networks** | Hedera testnet (`hedera:testnet`, default) or mainnet (`hedera:mainnet`) — one per deployment, set by `HEDERA_NETWORK`. |
+| **Networks** | Hedera testnet (`hedera:testnet`) and mainnet (`hedera:mainnet`), both from one URL, each with its own fee payer and its own database tables. |
 | **Integration** | The official `@x402/*` packages, unchanged. You only change the facilitator URL. |
 | **Custody** | None. Money moves straight from the payer to you in one transfer. |
 
@@ -21,7 +21,7 @@ It is built on [`@x402/hedera`](https://www.npmjs.com/package/@x402/hedera), the
 - [Architecture](#architecture)
 - [Accept payments (merchants)](#accept-payments-merchants)
 - [Pay for an API (agents and scripts)](#pay-for-an-api-agents-and-scripts)
-- [Run your own facilitator](#run-your-own-facilitator)
+- [Run your own facilitator](#run-your-own-facilitator) · full guide: [DEPLOY.md](DEPLOY.md)
 - [API endpoints](#api-endpoints)
 - [Listings: ecosystem, Bazaar, HCS-2](#listings-ecosystem-bazaar-hcs-2)
 - [Supported assets](#supported-assets)
@@ -82,7 +82,7 @@ flowchart LR
         direction TB
         R["x402 routes<br/>/verify · /settle · /supported<br/>/assets · /health · /discovery/*"]
         G["guards.ts<br/>allowlist · dust floors · fee cap<br/>rate limits · fee-account balance"]
-        X["facilitator.ts<br/>@x402/core + @x402/hedera<br/>served network"]
+        X["facilitator.ts<br/>@x402/core + @x402/hedera<br/>one instance per network"]
         S["chain.ts<br/>operator, signer, mirror reads"]
         Z["bazaar.ts + hcs.ts<br/>marketplace + HCS-2 registry"]
         L["db.ts<br/>payment log"]
@@ -106,10 +106,11 @@ flowchart LR
 ```
 
 - **Routes** sit at the bare origin (`/verify`, not `/api/verify`), because that is the URL `HTTPFacilitatorClient` calls.
-- **Guards** run first, cheapest first: string checks, the decoded transaction's fee cap, in-memory rate limits. For `/settle` only, one mirror read of the fee account's balance follows. A rejected request never reaches the library or the network.
+- **Guards** run first, cheapest first: string checks, the decoded transaction (it must decode, under 16KB, debiting exactly one account) and its fee cap, then in-memory rate limits. For `/settle` only, one read of the fee account's balance follows. A rejected request never reaches the library or the network.
 - **Facilitator.** All protocol work is `@x402/hedera`. None of it is written here.
-- **One network per deployment.** Hedera accounts exist per network, so one fee-payer account serves one network (`HEDERA_NETWORK`). Run two deployments for both.
-- **Logging and listings** hang off the lifecycle hooks. They never block or fail a payment.
+- **Both networks, kept apart.** Hedera accounts exist per network, so each network has its own fee payer (one shared key) and its own facilitator instance. Every table is per network — `payments_*`, `bazaar_*`, `cache_*` — so testnet and mainnet data never mix.
+- **The database is a cache.** Ledger data is read once and kept: settlement fees are stored with the payment, balances and block height are cached 30s. Pages read Postgres, not the mirror node.
+- **Logging and listings** hang off the lifecycle hooks and run after the response is sent (`after()`), so the mirror fee lookup and database writes never delay or fail a `/settle`.
 - **`networks.ts`** is the one place token ids live.
 
 ---
@@ -195,28 +196,30 @@ A USDC-paying agent needs USDC and an association with the token — no HBAR for
 
 ## Run your own facilitator
 
-**You need:** Node 22+, pnpm, and a Hedera account with some HBAR for fees — on testnet, from [portal.hedera.com](https://portal.hedera.com). Postgres is optional.
+**You need:** Node 22+, pnpm, and a Hedera account per network with some HBAR for fees — on testnet, free from [portal.hedera.com](https://portal.hedera.com). Postgres is optional but recommended.
 
 ```bash
 pnpm install
-cp .env.example .env     # set HEDERA_ACCOUNT_ID and HEDERA_PRIVATE_KEY
+cp .env.example .env     # set HEDERA_PRIVATE_KEY and the account ids
+pnpm test                # guard logic, no network needed
 pnpm verify-assets       # checks the token list against the mirror node
 pnpm dev                 # http://localhost:3000
 ```
 
-Then open `/health`, `/test` (needs `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`), `/logs`, `/bazaar`.
+Then open `/health`, `/supported`, `/test` (needs `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`), `/logs`, `/bazaar`.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `HEDERA_ACCOUNT_ID` | yes | `0.0.x`, the fee payer. |
-| `HEDERA_PRIVATE_KEY` | yes | Hex (read as ECDSA) or DER. It cannot move customer funds. |
-| `HEDERA_NETWORK` | no | `testnet` (default) or `mainnet`. Mainnet is real money. |
-| `DATABASE_URL` | no | Postgres for the log and the Bazaar. |
-| `HCS_TOPIC_ID` | no | From `pnpm hcs:init`. |
-| `NEXT_PUBLIC_FACILITATOR_URL` | no | Your public origin, for docs snippets. |
-| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | no | HashPack on `/test`. |
+| `HEDERA_PRIVATE_KEY` | yes | One key for both fee-payer accounts (create both with it). Hex (ECDSA) or DER. It cannot move customer funds. |
+| `HEDERA_TESTNET_ACCOUNT_ID` | for testnet | `0.0.x`, testnet fee payer. Empty = testnet not served. |
+| `HEDERA_MAINNET_ACCOUNT_ID` | for mainnet | `0.0.x`, mainnet fee payer. Empty = mainnet not served. |
+| `DATABASE_URL` | recommended | Postgres: log, stats, Bazaar, cache, HCS topic ids. Tables are created on first use. |
+| `NEXT_PUBLIC_FACILITATOR_URL` | yes in production | Your public origin, no trailing slash. Docs snippets and HCS-2 entries use it; nothing is published to the registry while it is unset. Inlined at build time. |
+| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | no | HashPack on `/test`. Inlined at build time. |
 
-That's the whole list (plus three `SMOKE_*` vars for `pnpm smoke`). Guard thresholds live in code: `LIMITS` in `lib/guards.ts`. Deploy as a long-running server (`pnpm build && pnpm start`) behind a proxy that sets a trusted client-IP header, or on Vercel (`vercel.json` included; rate-limit counters are then per instance).
+That's the whole list (plus three `SMOKE_*` vars for `pnpm smoke`), annotated in [`.env.example`](.env.example). Guard thresholds live in code: `LIMITS` in `lib/guards.ts`.
+
+**Deploying:** [DEPLOY.md](DEPLOY.md) walks through accounts, database, Vercel or a long-running server (`pnpm build && pnpm start` behind a proxy that *sets* a trusted client-IP header), the HCS-2 registry, the mainnet checklist, monitoring and troubleshooting.
 
 ---
 
@@ -226,13 +229,13 @@ That's the whole list (plus three `SMOKE_*` vars for `pnpm smoke`). Guard thresh
 | --- | --- |
 | `POST /verify` | Checks a payment. Read-only, costs nothing. |
 | `POST /settle` | Co-signs as fee payer, submits, pays the HBAR fee. |
-| `GET /supported` | Served network and scheme, `extra.feePayer`, the `bazaar` extension. |
+| `GET /supported` | Both networks and the scheme, `extra.feePayer` per network, the `bazaar` extension. |
 | `GET /assets` | Allowed assets: token id, decimals, association, fee payer. |
 | `GET /health` | Fee account balance, mirror reachability, settles left. `503` when degraded. |
 | `GET /discovery/resources`, `/discovery/search` | The Bazaar, in the official discovery shape. |
-| `POST /discovery/register` | A merchant registers its pay-to and endpoints; each listed only if its live 402 pays that account. |
-| `GET /api/logs`, `/api/stats` | Payment log and totals. |
-| `GET /api/bazaar`, `/api/bazaar/:payTo` | Merchant cards. |
+| `POST /discovery/register` | A merchant registers its pay-to and endpoints (GET or POST, up to 25); each listed only if its live 402 pays that account. |
+| `GET /api/logs`, `/api/stats?range=&network=` | Payment log and totals (`network` narrows stats to one network). |
+| `GET /api/bazaar`, `/api/bazaar/:payTo` | Merchant cards and merchant pages: endpoints, uses, turnover, average ticket, recent payments. |
 | `GET /api/registry` | The HCS-2 registry topics. |
 
 Full shapes: [content/docs/api-reference.mdx](content/docs/api-reference.mdx).
@@ -242,8 +245,10 @@ Full shapes: [content/docs/api-reference.mdx](content/docs/api-reference.mdx).
 ## Listings: ecosystem, Bazaar, HCS-2
 
 - **x402 ecosystem.** Facilitators are listed in `docs/dev-tools/facilitators.md` of [x402-foundation/x402](https://github.com/x402-foundation/x402). The compliance checklist and the row to propose are in [LISTING.md](LISTING.md).
-- **Bazaar.** `/bazaar` lists merchants and their endpoints, shown only after we call each endpoint and its live `402` pays that same account. Re-checked every 10 payments or daily. Agents read it with `withBazaar(client)`.
-- **HCS-2 registry.** Every verified endpoint is also registered on an [HCS-2](https://hol.org/docs/standards/hcs-2/) topic (memo `hcs-2:0:86400`) and deleted when it stops verifying, so the marketplace is readable from any mirror node. `pnpm hcs:init` creates the topic and registers the facilitator itself.
+- **Bazaar.** `/bazaar` lists merchants and their endpoints, shown only after we call each endpoint and its live `402` pays that same account on a network we serve. Re-checked every 10 payments or daily. Agents read it with `withBazaar(client)`.
+  - Listing text (name, description, tags, icon, input schema) comes **only from the merchant's own `402`** — never from a payment payload or a registration body. Registration accepts `website` only as the origin of an endpoint that verified in the same call.
+  - A listing moves to a different `payTo` only when the endpoint's live `402` pays that account, and a verified listing is never re-pointed. Failures a stranger can provoke (a `429`, `403`, DNS blip) never delist a merchant on registration.
+- **HCS-2 registry.** Every verified endpoint is also registered on an [HCS-2](https://hol.org/docs/standards/hcs-2/) topic (memo `hcs-2:0:86400`) and deleted when it stops verifying, so the marketplace is readable from any mirror node. `pnpm hcs:init [-- --network=mainnet]` creates the topic, stores its id in the database, and registers the facilitator itself. Entries are permanent, so nothing is published without `NEXT_PUBLIC_FACILITATOR_URL`; messages are capped at 30 a minute.
 
 ---
 
@@ -266,12 +271,13 @@ These run before `@x402/hedera` sees the request. The balance check applies to `
 | Check | Default |
 | --- | --- |
 | Asset allowlisted on that network | USDC, HBAR (`lib/networks.ts`) |
+| Payer transaction decodes: a `TransferTransaction`, ≤16KB, exactly one debited `0.0.x` account | refused as `invalid_payload` otherwise |
 | Minimum payment | 0.01 USDC / 0.01 HBAR |
 | Largest `maxTransactionFee` we co-sign | 2 HBAR |
-| Rate limits / min: IP / payer / merchant / global | 120 / 30 / 120 / 1200 |
+| Rate limits / min: IP / payer / merchant / global | 120 / 30 / 120 / 1200 (narrowest first; a refused request never counts toward global) |
 | Refuse to settle when the fee account is low | below 5 HBAR |
-| Only the served network | `HEDERA_NETWORK`, default testnet |
-| Pay-to must be a `0.0.x` account | alias policy `reject` |
+| Network must have a configured fee account | `HEDERA_<NET>_ACCOUNT_ID` |
+| Pay-to must be a `0.0.x` account | `400` before the guards; alias policy `reject` |
 
 All thresholds are the `LIMITS` constant in `lib/guards.ts`.
 
@@ -286,7 +292,8 @@ lib/
   networks.ts          networks + allowed assets — the only place token ids live (client-safe)
   chain.ts             fee-payer operator, x402 signer, mirror-node reads, asset checks
   hedera-tx.ts         decodes the payer-built transaction for guards and the log
-  facilitator.ts       the x402 facilitator for the served network, plus logging hooks
+  facilitator.ts       one x402 facilitator per network, plus logging hooks
+  cache.ts             ledger reads cached in Postgres (per network)
   facilitator-http.ts  request parsing shared by /verify and /settle
   guards.ts            allowlist, dust floors, fee cap, rate limits, balance, mainnet switch
   bazaar.ts            the marketplace: verified merchant endpoints
@@ -300,6 +307,8 @@ app/
   docs/ logs/ bazaar/ test/   website pages
 
 content/docs/          the documentation (MDX)
+DEPLOY.md              deployment and operations guide
+.env.example           every environment variable, annotated
 scripts/               verify-assets, smoke, hcs-init, migrate, guards.test
 ```
 

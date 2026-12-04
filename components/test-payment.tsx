@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
-import { explorerTxUrl, formatHbar, formatUnits, isEntityId, parseUnits } from "@/lib/networks";
+import { explorerAddressUrl, explorerTxUrl, formatHbar, formatUnits, isEntityId, parseUnits } from "@/lib/networks";
 import { EASE } from "./motion";
 import { useNetwork } from "./network-provider";
 
@@ -93,7 +93,7 @@ export function TestPayment() {
 
   const refresh = useCallback(async () => {
     if (!account || !asset) return null;
-    const response = await fetch(`${net.mirror}/api/v1/accounts/${account}`, { cache: "no-store" });
+    const response = await fetch(`${net.mirror}/api/v1/accounts/${account}?transactions=false`, { cache: "no-store" });
     if (!response.ok) throw new Error(`mirror node returned ${response.status}`);
     const data = (await response.json()) as { balance: { balance: number; tokens: { token_id: string; balance: number }[] } };
     const hbar = BigInt(data.balance.balance);
@@ -260,7 +260,9 @@ export function TestPayment() {
         <AnimatePresence mode="wait" initial={false}>
           {account ? (
             <motion.div key="account" {...appear} className="space-y-1 font-mono text-xs">
-              <div className="break-all">{account}</div>
+              <a href={explorerAddressUrl(key, account)} target="_blank" rel="noreferrer" className="break-all hover:underline">
+                {account} ↗
+              </a>
               {balances && asset && (
                 <div className="space-y-0.5 text-chalk-dim">
                   <div>{formatHbar(balances.hbar)} HBAR</div>
@@ -305,7 +307,16 @@ export function TestPayment() {
           Pay to (an account other than yours, associated with the token)
           <input className={field} value={payTo} onChange={(e) => setPayTo(e.target.value.trim())} placeholder="0.0.1234" />
         </label>
-        <p className="font-mono text-[11px] text-chalk-dim">Fee payer: {feePayer ?? "not configured"}</p>
+        <p className="font-mono text-[11px] text-chalk-dim">
+          Fee payer:{" "}
+          {feePayer ? (
+            <a href={explorerAddressUrl(key, feePayer)} target="_blank" rel="noreferrer" className="hover:text-white hover:underline">
+              {feePayer} ↗
+            </a>
+          ) : (
+            "not configured"
+          )}
+        </p>
 
         <div className="flex flex-wrap gap-2 pt-2">
           <motion.button whileTap={{ scale: 0.97 }} className={button} onClick={sign} disabled={!account || !asset || busy !== null}>

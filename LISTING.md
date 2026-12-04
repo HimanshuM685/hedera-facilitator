@@ -11,10 +11,10 @@ one table row each, added by pull request. Curated: a listing is a request.
 Checklist before opening the PR:
 
 - [ ] Deployed at a stable public HTTPS URL
-- [ ] `GET /supported` lists the served network (`hedera:testnet` / `hedera:mainnet`) with `extra.feePayer`, and `extensions: ["bazaar"]`
+- [ ] `GET /supported` lists `hedera:testnet` and `hedera:mainnet`, each with its `extra.feePayer`, and `extensions: ["bazaar"]`
 - [ ] `GET /health` is `ok`
 - [ ] `pnpm smoke -- --url=<url>` passes on testnet (USDC and `--asset=hbar`)
-- [ ] Mainnet: a second deployment with `HEDERA_NETWORK=mainnet` and a funded mainnet fee account; smoke passes against it
+- [ ] Mainnet: `HEDERA_MAINNET_ACCOUNT_ID` set to a funded account; `pnpm smoke -- --network=mainnet` passes
 
 Row to propose (replace the URL):
 

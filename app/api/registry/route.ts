@@ -5,8 +5,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/registry — where the Bazaar is mirrored on Hedera: one HCS-2 topic
- * per network, readable from any mirror node at `messages`.
+ * per served network, readable from any mirror node at `messages`.
  */
-export function GET() {
-  return NextResponse.json({ registries: registryInfo() });
+export async function GET() {
+  return NextResponse.json({ registries: await registryInfo() });
 }

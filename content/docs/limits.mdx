@@ -36,9 +36,9 @@ There is no daily fee budget. Settlement is limited by the fee account's HBAR; b
 {`curl -s {{facilitatorUrl}}/health | jq '.network | {network, status, feePayer, balanceHbar, estimatedSettlesLeft}'`}
 </NetCode>
 
-## Mainnet is a deliberate switch
+## Both networks, same rules
 
-A deployment serves one network, chosen by `HEDERA_NETWORK` (default `testnet`). Requests for the other network get `400 unsupported_network`, so nothing on mainnet is touched unless an operator set `HEDERA_NETWORK=mainnet` with a mainnet fee account.
+Testnet and mainnet are served from the same URL with the same guards: the facilitator pays the network fee on both, even though testnet HBAR has no value. A network is served when its fee-payer account id is set; a payment for a network that is not configured gets `400 unsupported_network`. Mainnet spends real HBAR, so set `HEDERA_MAINNET_ACCOUNT_ID` only once that account is funded with what you are willing to spend.
 
 ## What is not limited
 

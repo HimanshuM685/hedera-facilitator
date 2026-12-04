@@ -8,11 +8,11 @@ Your endpoint answers an unpaid request with `402 Payment Required` and the term
 
 ## What you get
 
-- **Testnet or mainnet.** Each deployment serves one Hedera network (`hedera:testnet` or `hedera:mainnet`), because a fee-payer account exists on one network only. `/supported` says which. The toggle in the header switches which network these docs describe.
+- **Both networks from one URL.** Hedera testnet (`hedera:testnet`) and mainnet (`hedera:mainnet`). x402 carries the network inside the payment, and each network has its own fee payer, advertised in `/supported`. The header toggle switches which network these docs, the log and the Bazaar show.
 - **USDC and HBAR.** Circle's USDC (an HTS token) is the default, and `price: "$0.01"` resolves to it on its own. Native HBAR works too, priced in tinybars. See [supported assets](/docs/supported-assets).
 - **The official SDK.** Verification and settlement are `@x402/hedera`, the x402 Foundation's own Hedera implementation, unmodified. We wire it up; we do not reimplement it.
 - **A marketplace.** The [Bazaar](/bazaar) lists merchants and their endpoints once their live `402` proves they are paid. Agents query it through the standard discovery extension, and every listing is mirrored to an [HCS-2 registry](/docs/hcs-registry) on Hedera itself.
-- **A public log.** Every settlement, with its HashScan link and the HBAR we spent on it: [transaction log](/logs).
+- **A public log.** Every settlement, with HashScan links for the transaction, payer, merchant and token, and the HBAR we spent on it: [transaction log](/logs).
 - **Standard clients.** `@x402/express`, `@x402/hono`, `@x402/next`, `@x402/fetch`, `@x402/axios` all work unmodified.
 
 ## Check it is up
@@ -39,5 +39,5 @@ curl -s {{facilitatorUrl}}/health    | jq`}
 - Allowlisted assets only. A fee payer that co-signs any token it is handed is a free fee faucet for spam.
 - Pay-to must be an existing `0.0.x` account (alias policy `reject`): paying an alias would auto-create an account at our expense.
 - HTS tokens must be associated with both payer and pay-to before a payment. That is Hedera, not us, and the payment is rejected at `/verify` if they are not.
-- One network per deployment; mainnet is opt-in (`HEDERA_NETWORK=mainnet`). See [limits](/docs/limits).
+- Testnet and mainnet data live in separate tables and never mix. See [self-host](/docs/self-host).
 - Single instance: rate-limit counters live in process memory.

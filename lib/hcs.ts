@@ -7,12 +7,9 @@
  * it from any mirror node without trusting this facilitator's database, and the
  * consensus timestamps show when each listing appeared and disappeared.
  *
- * One topic, on the served network (`HCS_TOPIC_ID`, created by `pnpm hcs:init`
- * with memo `hcs-2:0:86400`: indexed, so deletes are valid).
- * An endpoint is registered when it becomes verified and deleted when it stops
- * being so. The topic holds pointers, not copies: each entry's `metadata` is
- * this facilitator's JSON for the merchant, and `t_id` is the registry topic
- * itself, since an x402 endpoint has no topic of its own.
+ * One topic per network (created by `pnpm hcs:init -- --network=…`, memo
+ * `hcs-2:0:86400`: indexed, so deletes are valid; its id is kept in that
+ * network's cache table).
  *
  * Optional throughout. With no topic configured nothing is submitted, and a
  * failed submission is logged and retried at the next status change. Each
@@ -21,9 +18,10 @@
 
 import { TopicMessageSubmitTransaction, TopicId } from "@hiero-ledger/sdk";
 import { clientFor } from "./chain";
-import { db } from "./db";
+import { db, TABLES } from "./db";
 import { hit } from "./guards";
-import { networkByCaip2, NETWORKS, servedNetwork, type NetworkKey } from "./networks";
+import { peek, put } from "./cache";
+import { NETWORKS, servedNetworks, type NetworkKey } from "./networks";
 
 /** HCS-2 operation enum, used in the transaction memo `hcs-2:op:<op>:<registryType>`. */
 const OP = { register: 0, update: 1, delete: 2 } as const;
@@ -32,12 +30,18 @@ export type Hcs2Message =
   | { p: "hcs-2"; op: "register"; t_id: string; metadata?: string; m?: string }
   | { p: "hcs-2"; op: "delete"; uid: string; m?: string };
 
-/** The registry topic for a network, or undefined when the mirror is switched off. */
-export function registryTopic(net: NetworkKey): string | undefined {
-  if (net !== servedNetwork()) return undefined;
-  const value = process.env.HCS_TOPIC_ID?.trim();
-  return value && /^0\.0\.\d+$/.test(value) ? value : undefined;
+/**
+ * The registry topic for a network, or undefined when none was created. Stored
+ * in that network's cache table by `pnpm hcs:init`, so it needs no env var.
+ */
+export async function registryTopic(net: NetworkKey): Promise<string | undefined> {
+  if (!servedNetworks().includes(net)) return undefined;
+  const value = await peek<string>(net, "hcs_topic");
+  return typeof value === "string" && /^0\.0\.\d+$/.test(value) ? value : undefined;
 }
+
+/** Records the registry topic for a network (permanent). */
+export const setRegistryTopic = (net: NetworkKey, topic: string) => put(net, "hcs_topic", topic, null);
 
 /**
  * Public origin of this facilitator, for the pointer in each entry's metadata.
@@ -118,17 +122,17 @@ type RegistryRow = {
  * Brings one endpoint's registry entry in line with its catalog status.
  * Never throws: the database is the catalog, the topic is a public mirror.
  */
-export async function syncRegistry(endpointId: string): Promise<void> {
+export async function syncRegistry(net: NetworkKey, endpointId: string): Promise<void> {
+  const table = TABLES[net].endpoints;
   try {
     const rows = (await db().query(
       `select id::text, resource_url, method, pay_to, network, status, status_detail, hcs_seq::text
-         from bazaar_endpoints where id = $1`,
+         from ${table} where id = $1`,
       [endpointId],
     )) as RegistryRow[];
     const row = rows[0];
-    const net = row?.network ? networkByCaip2(row.network)?.key : undefined;
-    if (!row || !net) return;
-    const topic = registryTopic(net);
+    if (!row) return;
+    const topic = await registryTopic(net);
     if (!topic) return;
 
     // Each branch claims the row with a conditional update before submitting,
@@ -139,7 +143,7 @@ export async function syncRegistry(endpointId: string): Promise<void> {
       const origin = publicOrigin();
       if (hit("hcs-messages", HCS_MESSAGES_PER_MINUTE) !== null) return;
       const claimed = await db().query(
-        `update bazaar_endpoints set hcs_seq = $2 where id = $1 and hcs_seq is null and status = 'verified' returning id`,
+        `update ${table} set hcs_seq = $2 where id = $1 and hcs_seq is null and status = 'verified' returning id`,
         [row.id, CLAIMED],
       );
       if (claimed.length === 0) return;
@@ -149,22 +153,22 @@ export async function syncRegistry(endpointId: string): Promise<void> {
           topic,
           registerMessage({ topic, origin, payTo: row.pay_to, method: row.method, url: row.resource_url }),
         );
-        await db().query(`update bazaar_endpoints set hcs_seq = $2 where id = $1`, [row.id, seq]);
+        await db().query(`update ${table} set hcs_seq = $2 where id = $1`, [row.id, seq]);
       } catch (error) {
-        await db().query(`update bazaar_endpoints set hcs_seq = null where id = $1 and hcs_seq = $2`, [row.id, CLAIMED]);
+        await db().query(`update ${table} set hcs_seq = null where id = $1 and hcs_seq = $2`, [row.id, CLAIMED]);
         throw error;
       }
     } else if (row.status !== "verified" && row.hcs_seq !== null && row.hcs_seq !== CLAIMED) {
       if (hit("hcs-messages", HCS_MESSAGES_PER_MINUTE) !== null) return;
       const claimed = await db().query(
-        `update bazaar_endpoints set hcs_seq = null where id = $1 and hcs_seq = $2 and status <> 'verified' returning id`,
+        `update ${table} set hcs_seq = null where id = $1 and hcs_seq = $2 and status <> 'verified' returning id`,
         [row.id, row.hcs_seq],
       );
       if (claimed.length === 0) return;
       try {
         await submit(net, topic, deleteMessage(row.hcs_seq, `${row.status}: ${row.status_detail ?? ""}`));
       } catch (error) {
-        await db().query(`update bazaar_endpoints set hcs_seq = $2 where id = $1 and hcs_seq is null`, [row.id, row.hcs_seq]);
+        await db().query(`update ${table} set hcs_seq = $2 where id = $1 and hcs_seq is null`, [row.id, row.hcs_seq]);
         throw error;
       }
     }
@@ -173,10 +177,10 @@ export async function syncRegistry(endpointId: string): Promise<void> {
   }
 }
 
-/** Topic id and explorer links for /api/registry (served network only). */
+/** Topic id and explorer links per served network, for /api/registry. */
 export function registryInfo() {
-  return [servedNetwork()].map((net) => {
-    const topic = registryTopic(net) ?? null;
+  return Promise.all(servedNetworks().map(async (net) => {
+    const topic = (await registryTopic(net)) ?? null;
     return {
       network: net,
       caip2: NETWORKS[net].caip2,
@@ -185,5 +189,5 @@ export function registryInfo() {
       explorer: topic ? `${NETWORKS[net].explorer}/topic/${topic}` : null,
       messages: topic ? `${NETWORKS[net].mirror}/api/v1/topics/${topic}/messages` : null,
     };
-  });
+  }));
 }

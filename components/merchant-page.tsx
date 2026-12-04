@@ -3,10 +3,21 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
-import { explorerAddressUrl, findAsset, formatUnits, networkByCaip2, NETWORKS } from "@/lib/networks";
+import {
+  explorerAddressUrl,
+  explorerTokenUrl,
+  explorerTxUrl,
+  findAsset,
+  formatAmount,
+  formatUnits,
+  networkByCaip2,
+  NETWORKS,
+  type NetworkKey,
+} from "@/lib/networks";
 import { MerchantIcon } from "./merchant-icon";
 import { EASE, Stagger, StaggerItem } from "./motion";
 import { CopyButton } from "./net";
+import { useNetwork } from "./network-provider";
 
 type Accept = { scheme: string; network: string; asset: string; amount: string; payTo: string };
 type BazaarInfo = {
@@ -25,17 +36,57 @@ type Endpoint = {
   tags?: string[];
   accepts: Accept[];
   extensions?: { bazaar?: BazaarInfo };
-  settleCount: number;
   verifiedAt: string | null;
+  stats: { uses: number; turnover: Turnover[]; lastPaidAt: string | null };
 };
+type Turnover = { asset: string; symbol: string | null; volume: string; payments: number; avgTicket: string };
 type Merchant = {
   payTo: string;
   name: string | null;
   website: string | null;
   iconUrl: string | null;
   endpointCount: number;
-  settleCount: number;
+  payments: number;
+  uniquePayers: number;
+  turnover: Turnover[];
+  lastPaidAt: string | null;
 };
+type Recent = {
+  txId: string;
+  payer: string | null;
+  asset: string | null;
+  symbol: string | null;
+  amount: string | null;
+  resource: string | null;
+  createdAt: string;
+};
+
+/** Path of a payer-supplied URL; shown verbatim if it does not parse (a throw would blank the page). */
+const pathOf = (url: string | null) => {
+  if (!url) return "—";
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+};
+
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
+
+/** One labelled figure in the merchant header. */
+function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div className="glass px-4 py-3">
+      <div className="text-[11px] tracking-wide text-chalk-dim uppercase">{label}</div>
+      <div className="mt-1 font-mono text-[15px] text-white">{value}</div>
+      {note && <div className="mt-0.5 text-[11px] text-chalk-dim">{note}</div>}
+    </div>
+  );
+}
+
+/** "1.20 USDC · 0.5 HBAR": per-asset values, never summed across assets. */
+const perAsset = (rows: Turnover[], pick: (t: Turnover) => string) =>
+  rows.length ? rows.map((t) => formatAmount(pick(t), t.symbol)).join(" · ") : "—";
 
 const host = (website: string | null) => {
   try {
@@ -133,7 +184,7 @@ const response = await fetchWithPayment(${target}${init});
 console.log(await response.json());`;
 }
 
-function EndpointCard({ e }: { e: Endpoint }) {
+function EndpointCard({ e, net }: { e: Endpoint; net: NetworkKey }) {
   const info = e.extensions?.bazaar?.info;
   const input = info?.input;
   const inputExample = input?.body ?? input?.queryParams;
@@ -164,17 +215,35 @@ function EndpointCard({ e }: { e: Endpoint }) {
           <CopyButton text={e.resource} />
         </dd>
         <dt className="text-chalk-dim">Price</dt>
-        <dd className="text-white">{e.accepts.map(price).join(" · ") || "—"}</dd>
+        <dd className="flex flex-wrap gap-x-3 text-white">
+          {e.accepts.length === 0
+            ? "—"
+            : e.accepts.map((a) => (
+                <a
+                  key={`${a.network}-${a.asset}`}
+                  href={explorerTokenUrl(net, a.asset)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline decoration-white/20 underline-offset-4 hover:decoration-white"
+                >
+                  {price(a)}
+                </a>
+              ))}
+        </dd>
         {e.mimeType && (
           <>
             <dt className="text-chalk-dim">Returns</dt>
             <dd className="font-mono text-[12px] text-white">{e.mimeType}</dd>
           </>
         )}
-        <dt className="text-chalk-dim">Paid</dt>
+        <dt className="text-chalk-dim">Uses</dt>
         <dd className="text-white">
-          {e.settleCount} time{e.settleCount === 1 ? "" : "s"} through this facilitator
+          {e.stats.uses} paid call{e.stats.uses === 1 ? "" : "s"} · last {when(e.stats.lastPaidAt)}
         </dd>
+        <dt className="text-chalk-dim">Turnover</dt>
+        <dd className="font-mono text-[12px] text-white">{perAsset(e.stats.turnover, (t) => t.volume)}</dd>
+        <dt className="text-chalk-dim">Avg ticket</dt>
+        <dd className="font-mono text-[12px] text-white">{perAsset(e.stats.turnover, (t) => t.avgTicket)}</dd>
       </dl>
 
       {e.tags && e.tags.length > 0 && (
@@ -207,11 +276,15 @@ function EndpointCard({ e }: { e: Endpoint }) {
 
 /** One merchant (pay-to account): who they are, and documentation for each verified endpoint. */
 export function MerchantPage({ payTo }: { payTo: string }) {
-  const [data, setData] = useState<{ merchant: Merchant; endpoints: Endpoint[] } | null>(null);
+  const { key: netKey, net: selected } = useNetwork();
+  const [data, setData] = useState<{ merchant: Merchant; endpoints: Endpoint[]; recent: Recent[] } | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading");
 
+  // Each network has its own catalog: the header toggle picks which one is shown.
   useEffect(() => {
-    fetch(`/api/bazaar/${payTo}`, { cache: "no-store" })
+    setState("loading");
+    setData(null);
+    fetch(`/api/bazaar/${payTo}?network=${netKey}`, { cache: "no-store" })
       .then(async (r) => {
         if (r.status === 404 || r.status === 400) return setState("missing");
         if (!r.ok) throw new Error(String(r.status));
@@ -219,7 +292,7 @@ export function MerchantPage({ payTo }: { payTo: string }) {
         setState("ready");
       })
       .catch(() => setState("error"));
-  }, [payTo]);
+  }, [payTo, netKey]);
 
   if (state !== "ready" || !data) {
     return (
@@ -228,7 +301,16 @@ export function MerchantPage({ payTo }: { payTo: string }) {
         {state === "error" && "Could not read the Bazaar."}
         {state === "missing" && (
           <>
-            No verified endpoints for this account.{" "}
+            No verified endpoints for {payTo} on {selected.name}.{" "}
+            <a
+              href={explorerAddressUrl(netKey, payTo)}
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-4 hover:text-white"
+            >
+              View the account on HashScan
+            </a>
+            {" · "}
             <Link href="/bazaar" className="underline underline-offset-4 hover:text-white">
               Back to the Bazaar
             </Link>
@@ -238,9 +320,8 @@ export function MerchantPage({ payTo }: { payTo: string }) {
     );
   }
 
-  const { merchant, endpoints } = data;
+  const { merchant, endpoints, recent } = data;
   const name = merchant.name ?? host(merchant.website) ?? `${merchant.payTo.slice(0, 6)}…${merchant.payTo.slice(-4)}`;
-  const net = networkByCaip2(endpoints[0]?.accepts[0]?.network ?? "");
 
   return (
     <div>
@@ -261,15 +342,22 @@ export function MerchantPage({ payTo }: { payTo: string }) {
                 </a>
               )}
               <a
-                href={net ? explorerAddressUrl(net.key, merchant.payTo) : "#"}
+                href={explorerAddressUrl(netKey, merchant.payTo)}
                 target="_blank"
                 rel="noreferrer"
                 className="font-mono text-[12px] transition-colors hover:text-white"
               >
-                pay-to {merchant.payTo}
+                pay-to {merchant.payTo} ↗
               </a>
+              <span className="text-[12px]">{selected.name}</span>
             </div>
           </div>
+        </StaggerItem>
+        <StaggerItem className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Figure label="Turnover" value={perAsset(merchant.turnover, (t) => t.volume)} note="settled here, per asset" />
+          <Figure label="Payments" value={String(merchant.payments)} note={`last ${when(merchant.lastPaidAt)}`} />
+          <Figure label="Avg ticket" value={perAsset(merchant.turnover, (t) => t.avgTicket)} />
+          <Figure label="Unique payers" value={String(merchant.uniquePayers)} />
         </StaggerItem>
         <StaggerItem>
           <p className="page-lede">
@@ -293,10 +381,64 @@ export function MerchantPage({ payTo }: { payTo: string }) {
               show: { opacity: 1, y: 0, filter: "blur(0px)", transition: { duration: 0.6, ease: EASE } },
             }}
           >
-            <EndpointCard e={e} />
+            <EndpointCard e={e} net={netKey} />
           </motion.div>
         ))}
       </motion.div>
+
+      <section className="mt-12">
+        <h2 className="eyebrow mb-3">Recent payments</h2>
+        {recent.length === 0 ? (
+          <p className="glass px-5 py-6 text-sm text-chalk-dim">No payments settled through this facilitator yet.</p>
+        ) : (
+          <div className="glass overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-[11px] tracking-wide text-chalk-dim uppercase">
+                <tr>
+                  <th className="px-3 py-2.5 font-normal">When</th>
+                  <th className="px-3 py-2.5 font-normal">Payer</th>
+                  <th className="px-3 py-2.5 font-normal">Endpoint</th>
+                  <th className="px-3 py-2.5 text-right font-normal">Amount</th>
+                  <th className="px-3 py-2.5 font-normal">Transaction</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((p) => (
+                  <tr key={p.txId} className="border-t border-ink-line">
+                    <td className="px-3 py-2 whitespace-nowrap text-chalk-dim">{when(p.createdAt)}</td>
+                    <td className="px-3 py-2 font-mono text-xs">
+                      {p.payer ? (
+                        <a href={explorerAddressUrl(netKey, p.payer)} target="_blank" rel="noreferrer" className="hover:text-white hover:underline">
+                          {p.payer}
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="max-w-[16rem] truncate px-3 py-2 font-mono text-xs text-chalk-dim">
+                      {pathOf(p.resource)}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-xs whitespace-nowrap">
+                      {p.asset ? (
+                        <a href={explorerTokenUrl(netKey, p.asset)} target="_blank" rel="noreferrer" className="hover:underline">
+                          {formatAmount(p.amount, p.symbol)}
+                        </a>
+                      ) : (
+                        formatAmount(p.amount, p.symbol)
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-xs">
+                      <a href={explorerTxUrl(netKey, p.txId)} target="_blank" rel="noreferrer" className="text-mainnet hover:underline">
+                        {p.txId.length > 18 ? `${p.txId.slice(0, 14)}…` : p.txId} ↗
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

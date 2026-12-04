@@ -1,44 +1,56 @@
 import { NextResponse } from "next/server";
-import { facilitatorOperator, hbarBalance, latestBlock } from "@/lib/chain";
+import { facilitatorOperator, feePayerBalance, latestBlock } from "@/lib/chain";
 import { dbHealthy } from "@/lib/db";
 import { LIMITS } from "@/lib/guards";
-import { formatHbar, NETWORKS, servedNetwork } from "@/lib/networks";
+import { explorerAddressUrl, formatHbar, NETWORK_KEYS, NETWORKS, servedNetworks, type NetworkKey } from "@/lib/networks";
 import { safeErrorMessage } from "@/lib/redact";
 
 export const dynamic = "force-dynamic";
 
 /**
- * GET /health — operational state of the served network. Safe to expose
- * publicly: it reveals the fee payer account (on-ledger anyway) and its
- * balance, never a key. `503` when degraded, so it works as an uptime check.
+ * GET /health — operational state per network. Safe to expose publicly: it
+ * reveals the fee payer accounts (on-ledger anyway) and balances, never a key.
+ * Balances and block height come from the cache (30s), not a mirror call per
+ * request. `503` when a served network is degraded.
  */
 export async function GET() {
-  const [network, db] = await Promise.all([networkHealth(), dbHealthy()]);
-  const degraded = network.status === "degraded";
+  const served = servedNetworks();
+  const [networks, db] = await Promise.all([
+    Promise.all(NETWORK_KEYS.map((net) => networkHealth(net, served.includes(net)))),
+    dbHealthy(),
+  ]);
+  const degraded = networks.some((n) => n.status === "degraded");
   return NextResponse.json(
-    { status: degraded ? "degraded" : "ok", db: db ? "ok" : "unreachable", network },
+    { status: degraded ? "degraded" : "ok", db: db ? "ok" : "unreachable", networks },
     { status: degraded ? 503 : 200 },
   );
 }
 
-async function networkHealth() {
-  const net = servedNetwork();
+async function networkHealth(net: NetworkKey, served: boolean) {
   const base = { network: net, caip2: NETWORKS[net].caip2 };
+  if (!served) {
+    return {
+      ...base,
+      status: "not_configured" as const,
+      detail: `HEDERA_${net.toUpperCase()}_ACCOUNT_ID is not set; ${net} payments are refused.`,
+    };
+  }
 
   let feePayer: string;
   try {
-    feePayer = facilitatorOperator().accountId;
+    feePayer = facilitatorOperator(net).accountId;
   } catch (error) {
     return { ...base, status: "degraded" as const, detail: (error as Error).message };
   }
 
+  const account = { feePayer, feePayerUrl: explorerAddressUrl(net, feePayer) };
   let balance: bigint, blockNumber: bigint;
   try {
-    [balance, blockNumber] = await Promise.all([hbarBalance(net, feePayer), latestBlock(net)]);
+    [balance, blockNumber] = await Promise.all([feePayerBalance(net), latestBlock(net)]);
   } catch (error) {
     return {
       ...base,
-      feePayer,
+      ...account,
       status: "degraded" as const,
       detail: `Mirror node unreachable: ${safeErrorMessage(error, 160)}`,
     };
@@ -47,7 +59,7 @@ async function networkHealth() {
   const low = balance < LIMITS.minSignerBalanceTinybars;
   return {
     ...base,
-    feePayer,
+    ...account,
     status: low ? ("degraded" as const) : ("ok" as const),
     detail: low ? "Fee payer HBAR balance is below the operating floor." : undefined,
     blockNumber: blockNumber.toString(),

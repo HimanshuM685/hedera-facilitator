@@ -134,6 +134,25 @@ export function explorerAddressUrl(net: NetworkKey, account: string): string {
   return `${NETWORKS[net].explorer}/account/${encodeURIComponent(account)}`;
 }
 
+/** HashScan page for a token; HBAR (`0.0.0`) has none, so it links to the network home. */
+export function explorerTokenUrl(net: NetworkKey, tokenId: string): string {
+  return tokenId === HBAR_ASSET_ID ? NETWORKS[net].explorer : `${NETWORKS[net].explorer}/token/${encodeURIComponent(tokenId)}`;
+}
+
+export function explorerTopicUrl(net: NetworkKey, topicId: string): string {
+  return `${NETWORKS[net].explorer}/topic/${encodeURIComponent(topicId)}`;
+}
+
+/** "1.25 USDC" from base units; HBAR is 8 decimals, every allowlisted token 6. */
+export function formatAmount(base: string | bigint | null | undefined, symbol: string | null | undefined): string {
+  if (base === null || base === undefined) return "—";
+  try {
+    return `${formatUnits(base, symbol === "HBAR" ? 8 : HEDERA_USDC_DECIMALS)} ${symbol ?? ""}`.trim();
+  } catch {
+    return `${base} ${symbol ?? ""}`.trim();
+  }
+}
+
 /** Formats base units as a decimal string, trimming trailing zeros. */
 export function formatUnits(value: bigint | string, decimals: number): string {
   const v = BigInt(value);

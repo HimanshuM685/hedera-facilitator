@@ -38,7 +38,7 @@ import { formatHbar, formatUnits, isEntityId, isNetworkKey, NETWORKS, type Netwo
 const arg = (name: string, fallback: string): string =>
   process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1] ?? fallback;
 
-const network = arg("network", process.env.HEDERA_NETWORK?.trim() || "testnet");
+const network = arg("network", "testnet");
 assert.ok(isNetworkKey(network), `--network must be one of: ${Object.keys(NETWORKS).join(", ")}`);
 const net: NetworkKey = network;
 

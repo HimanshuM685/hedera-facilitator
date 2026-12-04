@@ -1,4 +1,4 @@
-A Hedera account exists on one network only, so each facilitator deployment serves one network, set by `HEDERA_NETWORK`. Check which with `/supported`. Pick the facilitator URL that serves the network you price in.
+Both Hedera networks are served from the same URL. Which one a payment uses is decided by the `network` field inside it, so you choose per route, not per facilitator. The facilitator pays the network fee on both.
 
 ## Which one do I want
 
@@ -18,7 +18,7 @@ The switch in the header changes every network-specific value in these docs: tok
 | HBAR | `0.0.0` | `0.0.0` |
 | Mirror node | `testnet.mirrornode.hedera.com` | `mainnet-public.mirrornode.hedera.com` |
 | Explorer | `hashscan.io/testnet` | `hashscan.io/mainnet` |
-| Fee payer | our testnet account | a different, mainnet account |
+| Fee payer | our testnet account | our mainnet account (a different id) |
 
 Hedera accounts exist per network. The same `0.0.x` number on testnet and mainnet is two unrelated accounts, which is why the fee payer differs and why your `payTo` must be an account on the network you price in.
 
@@ -39,4 +39,4 @@ With `price: "$0.01"` the asset follows the network on its own, and only `networ
 
 ## Separate logs
 
-Each network has its own payment log and stats. The [log page](/logs) follows the toggle.
+Each network has its own tables — payment log, Bazaar, cache — and its own stats; nothing is mixed. The [log page](/logs), the [Bazaar](/bazaar) and every merchant page follow the toggle.

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { MerchantIcon } from "./merchant-icon";
 import { EASE } from "./motion";
+import { explorerAddressUrl, formatAmount } from "@/lib/networks";
 import { useNetwork } from "./network-provider";
 
 type Merchant = {
@@ -13,7 +14,8 @@ type Merchant = {
   website: string | null;
   iconUrl: string | null;
   endpointCount: number;
-  settleCount: number;
+  payments: number;
+  turnover: { asset: string; symbol: string | null; volume: string }[];
   lastVerifiedAt: string | null;
 };
 
@@ -103,10 +105,8 @@ export function BazaarGrid() {
                 }}
                 exit={{ opacity: 0, scale: 0.97 }}
               >
-                <Link
-                  href={`/bazaar/${m.payTo}`}
-                  className="glass group flex h-full flex-col gap-4 p-5 transition-colors hover:border-white/25 hover:bg-white/[0.05]"
-                >
+                <div className="glass flex h-full flex-col transition-colors hover:border-white/25 hover:bg-white/[0.05]">
+                <Link href={`/bazaar/${m.payTo}`} className="group flex flex-1 flex-col gap-4 p-5">
                   <div className="flex items-center gap-3">
                     <MerchantIcon iconUrl={m.iconUrl} website={m.website} name={name} />
                     <div className="min-w-0">
@@ -117,13 +117,30 @@ export function BazaarGrid() {
                       verified
                     </span>
                   </div>
-                  <div className="mt-auto flex items-center justify-between font-mono text-[11px] text-chalk-dim">
-                    <span>
-                      {m.endpointCount} endpoint{m.endpointCount === 1 ? "" : "s"} · {m.settleCount} paid
-                    </span>
-                    <span className="transition-transform group-hover:translate-x-1">→</span>
+                  <div className="mt-auto space-y-1 font-mono text-[11px] text-chalk-dim">
+                    <div className="text-chalk">
+                      {m.turnover.length > 0
+                        ? m.turnover.map((t) => formatAmount(t.volume, t.symbol)).join(" · ")
+                        : "no payments yet"}
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>
+                        {m.endpointCount} endpoint{m.endpointCount === 1 ? "" : "s"} · {m.payments} payment
+                        {m.payments === 1 ? "" : "s"}
+                      </span>
+                      <span className="transition-transform group-hover:translate-x-1">→</span>
+                    </div>
                   </div>
                 </Link>
+                <a
+                  href={explorerAddressUrl(key, m.payTo)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="border-t border-ink-line px-5 py-2 font-mono text-[11px] text-chalk-dim transition-colors hover:text-white"
+                >
+                  {m.payTo} on HashScan ↗
+                </a>
+                </div>
               </motion.li>
             );
           })}

@@ -16,6 +16,7 @@ import {
   createHederaVerifyPayerSignature,
   type FacilitatorHederaSigner,
 } from "@x402/hedera";
+import { cached } from "./cache";
 import { NETWORKS, networkByCaip2, type AssetDef, type NetworkKey } from "./networks";
 
 /** Strips the quoting and whitespace dashboards like to add around secrets. */
@@ -115,7 +116,7 @@ type MirrorAccount = {
 
 /** An account's HBAR balance in tinybars, per the mirror node (a few seconds behind consensus). */
 export async function hbarBalance(net: NetworkKey, account: string): Promise<bigint> {
-  const data = await mirror<MirrorAccount>(net, `/api/v1/accounts/${encodeURIComponent(account)}`);
+  const data = await mirror<MirrorAccount>(net, `/api/v1/accounts/${encodeURIComponent(account)}?transactions=false`);
   return BigInt(data.balance.balance);
 }
 
@@ -128,10 +129,26 @@ export async function tokenBalance(net: NetworkKey, account: string, tokenId: st
   return BigInt(data.tokens.find((t) => t.token_id === tokenId)?.balance ?? 0);
 }
 
-/** Latest consensus block number (mirror-node record file index). */
+/** How long a live value (balance, latest block) is served from cache. */
+const LIVE_TTL_MS = 30_000;
+
+/** Latest consensus block number (mirror-node record file index). Cached 30s. */
 export async function latestBlock(net: NetworkKey): Promise<bigint> {
-  const data = await mirror<{ blocks: { number: number }[] }>(net, "/api/v1/blocks?limit=1&order=desc");
-  return BigInt(data.blocks[0]?.number ?? 0);
+  const number = await cached(net, "latest_block", LIVE_TTL_MS, async () => {
+    const data = await mirror<{ blocks: { number: number }[] }>(net, "/api/v1/blocks?limit=1&order=desc");
+    return String(data.blocks[0]?.number ?? 0);
+  });
+  return BigInt(number);
+}
+
+/**
+ * The fee payer's HBAR, cached 30s. Read by /health and by the settle
+ * preflight's low-balance guard, so neither costs a mirror call per request.
+ * Not for proofs: `hbarBalance` reads live.
+ */
+export async function feePayerBalance(net: NetworkKey): Promise<bigint> {
+  const account = facilitatorOperator(net).accountId;
+  return BigInt(await cached(net, `balance:${account}`, LIVE_TTL_MS, async () => String(await hbarBalance(net, account))));
 }
 
 /**
@@ -140,6 +157,12 @@ export async function latestBlock(net: NetworkKey): Promise<bigint> {
  * record never shows up in time.
  */
 export async function chargedFee(net: NetworkKey, txId: string, timeoutMs = 8_000): Promise<bigint | null> {
+  // A consensus record never changes: once found, it is cached forever.
+  const fee = await cached(net, `tx_fee:${txId}`, null, async () => (await fetchChargedFee(net, txId, timeoutMs))?.toString());
+  return fee === undefined ? null : BigInt(fee);
+}
+
+async function fetchChargedFee(net: NetworkKey, txId: string, timeoutMs: number): Promise<bigint | null> {
   // The mirror node wants `0.0.1-1700000000-000000000`, the SDK prints `0.0.1@1700000000.000000000`.
   const id = txId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
   const deadline = Date.now() + timeoutMs;

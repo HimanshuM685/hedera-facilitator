@@ -49,7 +49,7 @@ export async function cached<T>(
   }
 
   const value = await fetch();
-  await put(net, key, value, ttlMs);
+  if (value !== undefined && value !== null) await put(net, key, value, ttlMs);
   return value;
 }
 

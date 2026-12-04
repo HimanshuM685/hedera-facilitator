@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { listPayments } from "@/lib/db";
-import { explorerTxUrl, isNetworkKey, NETWORKS } from "@/lib/networks";
+import { explorerAddressUrl, explorerTokenUrl, explorerTxUrl, isNetworkKey, NETWORKS } from "@/lib/networks";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +38,9 @@ export async function GET(request: NextRequest) {
       rows: rows.map((row) => ({
         ...row,
         txUrl: row.tx_hash ? explorerTxUrl(network, row.tx_hash) : null,
+        payerUrl: row.payer ? explorerAddressUrl(network, row.payer) : null,
+        payToUrl: row.pay_to ? explorerAddressUrl(network, row.pay_to) : null,
+        assetUrl: row.asset ? explorerTokenUrl(network, row.asset) : null,
       })),
       // Only a full page can have more behind it; a short page is the last one.
       nextBefore: rows.length === limit ? rows[rows.length - 1]!.cursor : null,

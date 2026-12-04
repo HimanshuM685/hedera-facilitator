@@ -2,7 +2,7 @@
 
 Base URL: <NetVal k="facilitatorUrl" />
 
-A deployment serves one network (`HEDERA_NETWORK`); `/supported` says which. A payment for the other network gets `400 unsupported_network`.
+Both networks are served from this one URL — x402 carries the network inside the payment payload. A network whose fee account is not configured gets `400 unsupported_network`.
 
 ## POST /verify
 
@@ -62,12 +62,14 @@ Co-signs as fee payer, submits, pays the HBAR fee. Same body as `/verify`.
 ```json
 {
   "kinds": [
-    { "x402Version": 2, "scheme": "exact", "network": "hedera:testnet", "extra": { "feePayer": "0.0.5001" } }
+    { "x402Version": 2, "scheme": "exact", "network": "hedera:testnet", "extra": { "feePayer": "0.0.5001" } },
+    { "x402Version": 2, "scheme": "exact", "network": "hedera:mainnet", "extra": { "feePayer": "0.0.9001" } }
   ],
   "extensions": ["bazaar"],
   "signers": {
-    "hedera:*": ["0.0.5001"],
-    "hedera:testnet": ["0.0.5001"]
+    "hedera:*": ["0.0.5001", "0.0.9001"],
+    "hedera:testnet": ["0.0.5001"],
+    "hedera:mainnet": ["0.0.9001"]
   }
 }
 ```
@@ -100,19 +102,22 @@ Not part of the x402 spec: the copy-paste answer to "what do I put in `accepts`?
 
 ## GET /health
 
-State of the served network. `200` when healthy, `503` when degraded, so it works as an uptime check.
+Per-network state, from the 30-second cache. `200` when healthy, `503` when degraded, so it works as an uptime check.
 
 ```json
 {
   "status": "ok",
   "db": "ok",
-  "network": { "network": "testnet", "caip2": "hedera:testnet", "status": "ok", "feePayer": "0.0.5001", "blockNumber": "29188112", "balanceHbar": "512.3", "estimatedSettlesLeft": 51230 }
+  "networks": [
+    { "network": "testnet", "caip2": "hedera:testnet", "status": "ok", "feePayer": "0.0.5001", "feePayerUrl": "https://hashscan.io/testnet/account/0.0.5001", "blockNumber": "29188112", "balanceHbar": "512.3", "estimatedSettlesLeft": 51230 },
+    { "network": "mainnet", "caip2": "hedera:mainnet", "status": "not_configured", "detail": "HEDERA_MAINNET_ACCOUNT_ID is not set; mainnet payments are refused." }
+  ]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `ok` or `degraded` (mirror node unreachable, fee account not configured or under its floor) |
+| `status` | `ok`, `degraded` (mirror node unreachable, or the fee account is under its floor) or `not_configured` (no account id: that network is not served) |
 | `balanceHbar` | The fee payer's HBAR, from the mirror node |
 | `estimatedSettlesLeft` | Balance divided by a typical settle fee (0.01 HBAR) — an estimate |
 
@@ -128,7 +133,7 @@ Powers the [transaction log](/logs).
 | `address` | — | matches payer **or** merchant account |
 | `payer`, `payTo` | — | exact account match |
 
-Rows carry `tx_hash` (the Hedera transaction id) and `fee_tinybars` (the fee we paid, from the mirror record).
+Rows carry `tx_hash` (the Hedera transaction id), `fee_tinybars` (the fee we paid, read once from the mirror record), and HashScan links: `txUrl`, `payerUrl`, `payToUrl`, `assetUrl`.
 
 ## GET /discovery/resources
 
@@ -148,15 +153,34 @@ The Bazaar catalog in the official `DiscoveryResourcesResponse` shape, read by `
 
 ## POST /discovery/register
 
-A merchant declares its pay-to account (`0.0.x`) and endpoints; each is listed only if its live `402` pays that account on a network we serve. See [registering](/docs/bazaar#2-register-up-front-optional). Rate limited per IP.
+A merchant declares its pay-to account (`0.0.x`), optionally a `network` (`testnet` or `mainnet`; omitted = every served network), and its endpoints; each is listed in a network's catalog only if its live `402` pays that account on that network. See [registering](/docs/bazaar#2-register-up-front-optional). Rate limited per IP.
 
-## GET /api/bazaar, GET /api/bazaar/:payTo
+## GET /api/bazaar?network=testnet|mainnet
 
-Merchant cards, and one merchant with its verified endpoints. `:payTo` must be a `0.0.x` account id (`400` otherwise, `404` when it has no verified endpoints).
+Merchant cards for one network's catalog (default `testnet`): `payTo`, name, website, icon, endpoint count, `payments`, `uniquePayers`, `turnover` (per asset: `volume`, `payments`, `avgTicket` in base units), `lastPaidAt`.
+
+## GET /api/bazaar/:payTo?network=testnet|mainnet
+
+One merchant on one network. `:payTo` must be a `0.0.x` account id (`400` otherwise, `404` when it has no verified endpoints there).
+
+```json
+{
+  "network": "testnet",
+  "merchant": { "payTo": "0.0.1234", "name": "Acme", "payments": 41, "uniquePayers": 9,
+                "turnover": [{ "asset": "0.0.429274", "symbol": "USDC", "volume": "410000", "payments": 41, "avgTicket": "10000" }],
+                "explorer": "https://hashscan.io/testnet/account/0.0.1234" },
+  "endpoints": [{ "resource": "https://acme.example/x402/report", "method": "GET", "accepts": ["…"],
+                  "stats": { "uses": 41, "turnover": ["…"], "lastPaidAt": "2026-12-04T09:12:44Z" } }],
+  "recent": [{ "txId": "0.0.5001@1765000000.123456789", "payer": "0.0.4242", "symbol": "USDC", "amount": "10000",
+               "explorer": "https://hashscan.io/testnet/transaction/…", "payerExplorer": "https://hashscan.io/testnet/account/0.0.4242" }]
+}
+```
+
+Everything is read from the database; no mirror call per view.
 
 ## GET /api/registry
 
-Where the Bazaar is mirrored on Hedera: the [HCS-2](/docs/hcs-registry) topic on the served network, with HashScan and mirror-node links.
+Where the Bazaar is mirrored on Hedera: the [HCS-2](/docs/hcs-registry) topic per served network, with HashScan and mirror-node links.
 
 ## GET /api/stats
 
@@ -202,7 +226,7 @@ Operational refusals use HTTP status codes and are worth retrying:
 | Status | `error` | Meaning |
 | --- | --- | --- |
 | `400` | `bad_request` | Malformed body |
-| `400` | `unsupported_network` | Not the network this deployment serves |
+| `400` | `unsupported_network` | A network whose fee account is not configured |
 | `429` | `rate_limited` | Over a per-IP, per-payer or per-merchant limit. `Retry-After` is set. |
 | `503` | `signer_balance_low` | Our HBAR is below the operating floor. `Retry-After: 300`. |
 | `503` | `signer_unavailable` | Fee account or mirror node unavailable. `Retry-After: 30`. |

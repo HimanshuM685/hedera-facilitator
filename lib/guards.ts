@@ -13,7 +13,7 @@
  *               Returned as 429/503 so callers can back off and retry later.
  */
 
-import { facilitatorOperator, hbarBalance } from "./chain";
+import { feePayerBalance } from "./chain";
 import { findAsset, formatUnits, NETWORKS, type AssetDef, type NetworkKey } from "./networks";
 
 /**
@@ -226,12 +226,12 @@ export async function preflight(input: PreflightInput): Promise<PreflightResult>
   // all of which are about our ability to pay — only apply to settlement.
   if (input.phase === "verify") return { kind: "ok", asset };
 
-  // One mirror read so an empty fee account is a clear 503 rather than a
-  // failed submission. No fee budget: settlement is capped only by what the
-  // fee-paying account holds.
+  // A cached (30s) balance read so an empty fee account is a clear 503 rather
+  // than a failed submission. No fee budget: settlement is capped only by what
+  // the fee-paying account holds.
   let balance: bigint;
   try {
-    balance = await hbarBalance(input.net, facilitatorOperator(input.net).accountId);
+    balance = await feePayerBalance(input.net);
   } catch (error) {
     console.error(`[preflight] fee payer balance unreadable on ${input.net}:`, (error as Error).message);
     return {
