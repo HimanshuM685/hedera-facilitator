@@ -1,13 +1,13 @@
-Both Hedera networks are served from the same URL. Which one a payment uses is decided by the `network` field inside it, so you choose per route, not per facilitator. The facilitator pays the network fee on both.
+This facilitator runs on testnet today. When mainnet is enabled, both networks are served from the same URL, and the `network` field inside each payment decides which one it uses — you choose per route, not per facilitator. The facilitator pays the network fee on both.
 
 ## Which one do I want
 
 - **Testnet** (`hedera:testnet`) while you build. Accounts are free from the [Hedera portal](https://portal.hedera.com), and test USDC comes from [Circle's faucet](https://faucet.circle.com).
-- **Mainnet** (`hedera:mainnet`) when the money is real. Read [mainnet setup](/docs/quickstart-mainnet) first.
+- **Mainnet** (`hedera:mainnet`) when the money is real — once it is enabled. Read [enable mainnet](/docs/quickstart-mainnet).
 
 ## The toggle
 
-The switch in the header changes every network-specific value in these docs: token ids, mirror URLs, CAIP-2 strings, code samples. Prose is written once; the values follow the toggle. You are reading about <NetVal k="networkName" mono={false} />.
+Once mainnet is enabled, the switch in the header changes every network-specific value in these docs: token ids, mirror URLs, CAIP-2 strings, code samples. Prose is written once; the values follow the toggle. You are reading about <NetVal k="networkName" mono={false} />.
 
 ## What differs in practice
 

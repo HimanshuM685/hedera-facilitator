@@ -32,7 +32,7 @@ async function networkHealth(net: NetworkKey, served: boolean) {
     return {
       ...base,
       status: "not_configured" as const,
-      detail: `HEDERA_${net.toUpperCase()}_ACCOUNT_ID is not set; ${net} payments are refused.`,
+      detail: `${net} is not enabled. Set HEDERA_${net.toUpperCase()}_ACCOUNT_ID and redeploy to enable it; no migration needed.`,
     };
   }
 

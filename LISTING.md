@@ -11,15 +11,15 @@ one table row each, added by pull request. Curated: a listing is a request.
 Checklist before opening the PR:
 
 - [ ] Deployed at a stable public HTTPS URL
-- [ ] `GET /supported` lists `hedera:testnet` and `hedera:mainnet`, each with its `extra.feePayer`, and `extensions: ["bazaar"]`
+- [ ] `GET /supported` lists `hedera:testnet` (plus `hedera:mainnet` once enabled), each with its `extra.feePayer`, and `extensions: ["bazaar"]`
 - [ ] `GET /health` is `ok`
 - [ ] `pnpm smoke -- --url=<url>` passes on testnet (USDC and `--asset=hbar`)
-- [ ] Mainnet: `HEDERA_MAINNET_ACCOUNT_ID` set to a funded account; `pnpm smoke -- --network=mainnet` passes
+- [ ] Mainnet (once enabled): `HEDERA_MAINNET_ACCOUNT_ID` set to a funded account; `pnpm smoke -- --network=mainnet` passes
 
 Row to propose (replace the URL):
 
 ```markdown
-| [Hedera x402 Facilitator](https://your-facilitator.example) | Open-source x402 v2 facilitator for Hedera mainnet and testnet: `exact` payments in USDC and HBAR, settled as fee payer so payers need no HBAR, with a verified Bazaar mirrored to an HCS-2 registry |
+| [Hedera x402 Facilitator](https://your-facilitator.example) | Open-source x402 v2 facilitator for Hedera (testnet, mainnet-ready): `exact` payments in USDC and HBAR, settled as fee payer so payers need no HBAR, with a verified Bazaar mirrored to an HCS-2 registry |
 ```
 
 ## 2. Bazaar (this facilitator's marketplace)

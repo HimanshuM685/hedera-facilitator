@@ -161,9 +161,9 @@ It creates the topic (memo `hcs-2:0:86400`), stores its id in that network's cac
 
 **5. List it (optional).** See [LISTING.md](LISTING.md) for the x402 ecosystem facilitator list.
 
-## 8. Going to mainnet
+## 8. Going to mainnet (later)
 
-Mainnet is the same deployment with `HEDERA_MAINNET_ACCOUNT_ID` set. Before you set it:
+Start on testnet. Mainnet is the same deployment with `HEDERA_MAINNET_ACCOUNT_ID` set — no migration: mainnet's tables already exist (empty) and testnet's are not touched. Before you set it:
 
 - [ ] `pnpm verify-assets` passes. Mainnet USDC is `0.0.456858`, and the allowlist must match the chain.
 - [ ] The mainnet fee account is created with the same `HEDERA_PRIVATE_KEY` and holds a float you're comfortable losing to fees, well above the 5 HBAR floor.

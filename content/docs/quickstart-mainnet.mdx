@@ -1,8 +1,20 @@
-Mainnet moves real USDC and HBAR, and every settlement costs the facilitator real HBAR. The same URL serves it alongside testnet: the `network` in each payment decides.
+This facilitator runs on **testnet**. Mainnet is built in and switched off: it is turned on by setting one variable, with no migration and nothing to rebuild in the database. Mainnet moves real USDC and HBAR, and every settlement costs the facilitator real HBAR.
 
-## Before you point anything at it
+## Enable it in three steps
 
-- `curl {{facilitatorUrl}}/supported` lists `hedera:mainnet` with its `extra.feePayer`. If it does not, the operator has not configured a mainnet fee account and mainnet payments get `400 unsupported_network`.
+1. **Create a mainnet account with the same key** as your testnet fee payer. A Hedera account exists on one network only, so mainnet needs its own `0.0.x` id; the key can be the same, which keeps `HEDERA_PRIVATE_KEY` as the only secret. Fund it with only the HBAR you are willing to spend on fees (well above the 5 HBAR floor).
+2. **Set `HEDERA_MAINNET_ACCOUNT_ID`** to that id and redeploy. `/supported` then lists `hedera:mainnet` with its fee payer, `/health` reports it, and the network toggle appears in the header.
+3. **Optional:** `pnpm hcs:init -- --network=mainnet` to start the mainnet HCS-2 registry.
+
+## No migration
+
+Mainnet's tables (`payments_mainnet`, `bazaar_endpoints_mainnet`, `bazaar_merchants_mainnet`, `cache_mainnet`) are created on first start together with testnet's, and stay empty until mainnet is enabled. Enabling it writes nothing to testnet's tables and changes no schema, so there is nothing to migrate and no testnet data at risk. Turning it off again (unset the variable, redeploy) stops mainnet payments and leaves its data where it was.
+
+The same URL then serves both networks: the `network` in each payment decides.
+
+## Before you point a merchant at it
+
+- `curl {{facilitatorUrl}}/supported` lists `hedera:mainnet` with its `extra.feePayer`. If it does not, mainnet is not enabled yet and mainnet payments get `400 unsupported_network`.
 - Your `payTo` is a **mainnet** account, associated with mainnet USDC `0.0.456858`. Testnet account ids mean nothing on mainnet.
 - Your prices are what you mean. `price: "$0.01"` is one cent; `amount: "10000"` is one cent of USDC; `amount: "10000"` in HBAR is 0.0001 HBAR and below our floor.
 - You handle settlement failure as a failed sale.
@@ -24,7 +36,3 @@ Change `network`, `payTo` and (if explicit) `asset`. See [choose a network](/doc
 ## Getting USDC onto Hedera
 
 Circle issues USDC natively on Hedera — no bridge or wrapped token. Exchanges and wallets such as HashPack can deposit it directly. Associate the account with `0.0.456858` first.
-
-## Running your own fee payer on mainnet
-
-If you self-host: create a mainnet account with the same key as your testnet one, fund it with only the HBAR you are willing to spend on fees, and set `HEDERA_MAINNET_ACCOUNT_ID`. A crypto transfer costs roughly $0.0001–0.001 in HBAR. See [self-host](/docs/self-host) and [limits](/docs/limits).

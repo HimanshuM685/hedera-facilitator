@@ -63,8 +63,8 @@ export const DOCS: DocSection[] = [
       },
       {
         slug: "quickstart-mainnet",
-        title: "Mainnet setup",
-        summary: "Real money behind a switch: what to check before you point at it.",
+        title: "Enable mainnet (later)",
+        summary: "Testnet today; mainnet is one variable away, with no migration.",
       },
     ],
   },

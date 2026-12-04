@@ -9,27 +9,26 @@ type NetworkContextValue = {
   net: NetworkDef;
   setNetwork: (next: NetworkKey) => void;
   isMainnet: boolean;
+  /** Networks this facilitator serves; the first is the default. */
+  networks: NetworkKey[];
 };
 
 const NetworkContext = createContext<NetworkContextValue | null>(null);
 
-const STORAGE_KEY = "arc-facilitator:network";
+const STORAGE_KEY = "hedera-facilitator:network";
 
 /**
  * Site-wide mainnet/testnet selection.
  *
- * Resolution order is `?network=` → localStorage → the configured default. The
- * query parameter wins and is written back on every change, so any page — and
- * any docs link, where the snippets differ per network — is shareable and lands
- * the reader on the same network the author was looking at.
+ * Resolution order is `?network=` → localStorage → the first served network,
+ * and only ever among the networks this facilitator serves: on a testnet-only
+ * deployment an old `?network=mainnet` link or a saved preference lands on
+ * testnet. The query parameter is written back on every change, so any page is
+ * shareable and lands the reader on the same network the author was looking at.
  */
-export function NetworkProvider({
-  defaultNetwork,
-  children,
-}: {
-  defaultNetwork: NetworkKey;
-  children: React.ReactNode;
-}) {
+export function NetworkProvider({ networks, children }: { networks: NetworkKey[]; children: React.ReactNode }) {
+  const served = (candidate: unknown): candidate is NetworkKey =>
+    isNetworkKey(candidate) && networks.includes(candidate);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -44,7 +43,7 @@ export function NetworkProvider({
     if (isNetworkKey(saved)) setStored(saved);
   }, []);
 
-  const key: NetworkKey = isNetworkKey(fromUrl) ? fromUrl : (stored ?? defaultNetwork);
+  const key: NetworkKey = served(fromUrl) ? fromUrl : served(stored) ? stored : networks[0]!;
 
   const setNetwork = useCallback(
     (next: NetworkKey) => {
@@ -58,8 +57,8 @@ export function NetworkProvider({
   );
 
   const value = useMemo<NetworkContextValue>(
-    () => ({ key, net: NETWORKS[key], setNetwork, isMainnet: key === "mainnet" }),
-    [key, setNetwork],
+    () => ({ key, net: NETWORKS[key], setNetwork, isMainnet: key === "mainnet", networks }),
+    [key, setNetwork, networks],
   );
 
   return <NetworkContext.Provider value={value}>{children}</NetworkContext.Provider>;

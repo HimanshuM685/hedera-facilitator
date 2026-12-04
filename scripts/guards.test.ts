@@ -624,6 +624,24 @@ await check("every table is per network, and the two sets never overlap", async 
   for (const t of [...testnet, ...mainnet]) assert.match(t, /^[a-z_]+$/, "a table name is a plain identifier");
 });
 
+// Mainnet ships switched off but its tables are created with testnet's, so
+// turning it on later is an env change only: no migration, no testnet rows touched.
+await check("enabling mainnet later needs no schema change", async () => {
+  const { schemaFor, bazaarSchemaFor, cacheSchemaFor } = await import("../lib/schema");
+  const { TABLES } = await import("../lib/db");
+  const { servedNetworks } = await import("../lib/networks");
+  delete process.env.HEDERA_MAINNET_ACCOUNT_ID;
+  process.env.HEDERA_TESTNET_ACCOUNT_ID = "0.0.5001";
+  assert.deepEqual(servedNetworks(), ["testnet"]);
+  const ddl = (net: "testnet" | "mainnet") =>
+    [...schemaFor(TABLES[net].payments), ...bazaarSchemaFor(TABLES[net].endpoints, TABLES[net].merchants), ...cacheSchemaFor(TABLES[net].cache)];
+  for (const statement of ddl("mainnet")) {
+    assert.match(statement, /^\s*(create (unique )?(table|index) if not exists|drop index if exists)/i, "idempotent, additive only");
+    assert.doesNotMatch(statement, /_testnet\b/, "mainnet DDL never touches testnet tables");
+  }
+  delete process.env.HEDERA_TESTNET_ACCOUNT_ID;
+});
+
 await check("the cache serves a fresh value without refetching, and refetches when it expires", async () => {
   const { cached, clearMemoryCache } = await import("../lib/cache");
   clearMemoryCache();

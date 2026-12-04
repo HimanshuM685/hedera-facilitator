@@ -24,7 +24,7 @@ pnpm dev                # http://localhost:3000`}
 | --- | --- | --- |
 | `HEDERA_PRIVATE_KEY` | **required** | One key for both fee-payer accounts: create both with it. Hex (read as ECDSA) or DER. Never logged, never returned. |
 | `HEDERA_TESTNET_ACCOUNT_ID` | **required** for testnet | `0.0.x`, the testnet fee payer. |
-| `HEDERA_MAINNET_ACCOUNT_ID` | **required** for mainnet | `0.0.x`, the mainnet fee payer. Empty = testnet only. |
+| `HEDERA_MAINNET_ACCOUNT_ID` | later | `0.0.x`, the mainnet fee payer. Empty = testnet only; set it and redeploy to enable mainnet ([no migration](/docs/quickstart-mainnet#no-migration)). |
 | `DATABASE_URL` | optional | Postgres for the log, the Bazaar, the ledger cache and the HCS topic ids. Every table is per network. |
 | `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | optional | Enables HashPack on `/test`. |

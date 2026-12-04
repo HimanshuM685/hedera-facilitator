@@ -6,6 +6,7 @@ import { MotionSettle } from "@/components/motion-settle";
 import { MainnetBanner } from "@/components/network-switch";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { servedNetworks } from "@/lib/networks";
 import "./globals.css";
 
 const FAVICON =
@@ -21,8 +22,11 @@ export const metadata: Metadata = {
   icons: { icon: FAVICON },
 };
 
-// The site opens on testnet; the header toggle switches every page to mainnet.
-const DEFAULT_NETWORK = "testnet" as const;
+// The networks the site offers: the ones this facilitator serves, i.e. whose
+// fee-payer account id is set. Testnet-only today means no mainnet toggle;
+// setting HEDERA_MAINNET_ACCOUNT_ID and redeploying brings it back.
+const SERVED = servedNetworks();
+const NETWORK_CHOICES = SERVED.length > 0 ? SERVED : (["testnet"] as const);
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -43,7 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <MotionSettle />
         {/* NetworkProvider reads useSearchParams, so it needs a Suspense boundary. */}
         <Suspense fallback={null}>
-          <NetworkProvider defaultNetwork={DEFAULT_NETWORK}>
+          <NetworkProvider networks={[...NETWORK_CHOICES]}>
             <MotionProvider>
               <MainnetBanner />
               <SiteHeader />

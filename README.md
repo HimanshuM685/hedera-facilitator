@@ -9,7 +9,7 @@ It is built on [`@x402/hedera`](https://www.npmjs.com/package/@x402/hedera), the
 | | |
 | --- | --- |
 | **Assets** | USDC (Circle, HTS) and HBAR. |
-| **Networks** | Hedera testnet (`hedera:testnet`) and mainnet (`hedera:mainnet`), both from one URL, each with its own fee payer and its own database tables. |
+| **Networks** | Hedera testnet (`hedera:testnet`) today. Mainnet (`hedera:mainnet`) is built in and turned on by setting `HEDERA_MAINNET_ACCOUNT_ID` — no migration, no data loss. |
 | **Integration** | The official `@x402/*` packages, unchanged. You only change the facilitator URL. |
 | **Custody** | None. Money moves straight from the payer to you in one transfer. |
 
@@ -108,7 +108,7 @@ flowchart LR
 - **Routes** sit at the bare origin (`/verify`, not `/api/verify`), because that is the URL `HTTPFacilitatorClient` calls.
 - **Guards** run first, cheapest first: string checks, the decoded transaction (it must decode, under 16KB, debiting exactly one account) and its fee cap, then in-memory rate limits. For `/settle` only, one read of the fee account's balance follows. A rejected request never reaches the library or the network.
 - **Facilitator.** All protocol work is `@x402/hedera`. None of it is written here.
-- **Both networks, kept apart.** Hedera accounts exist per network, so each network has its own fee payer (one shared key) and its own facilitator instance. Every table is per network — `payments_*`, `bazaar_*`, `cache_*` — so testnet and mainnet data never mix.
+- **Testnet now, mainnet ready, kept apart.** A network is served when its fee-payer account id is set, so today it is testnet; mainnet switches on with `HEDERA_MAINNET_ACCOUNT_ID`. Hedera accounts exist per network, so each has its own fee payer (one shared key) and its own facilitator instance. Every table is per network and created up front, so enabling mainnet needs no migration — `payments_*`, `bazaar_*`, `cache_*` — so testnet and mainnet data never mix.
 - **The database is a cache.** Ledger data is read once and kept: settlement fees are stored with the payment, balances and block height are cached 30s. Pages read Postgres, not the mirror node.
 - **Logging and listings** hang off the lifecycle hooks and run after the response is sent (`after()`), so the mirror fee lookup and database writes never delay or fail a `/settle`.
 - **`networks.ts`** is the one place token ids live.
@@ -212,7 +212,7 @@ Then open `/health`, `/supported`, `/test` (needs `NEXT_PUBLIC_WALLETCONNECT_PRO
 | --- | --- | --- |
 | `HEDERA_PRIVATE_KEY` | yes | One key for both fee-payer accounts (create both with it). Hex (ECDSA) or DER. It cannot move customer funds. |
 | `HEDERA_TESTNET_ACCOUNT_ID` | for testnet | `0.0.x`, testnet fee payer. Empty = testnet not served. |
-| `HEDERA_MAINNET_ACCOUNT_ID` | for mainnet | `0.0.x`, mainnet fee payer. Empty = mainnet not served. |
+| `HEDERA_MAINNET_ACCOUNT_ID` | later | `0.0.x`, mainnet fee payer. Leave empty for testnet only; set it (and redeploy) to enable mainnet. |
 | `DATABASE_URL` | recommended | Postgres: log, stats, Bazaar, cache, HCS topic ids. Tables are created on first use. |
 | `NEXT_PUBLIC_FACILITATOR_URL` | yes in production | Your public origin, no trailing slash. Docs snippets and HCS-2 entries use it; nothing is published to the registry while it is unset. Inlined at build time. |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | no | HashPack on `/test`. Inlined at build time. |
@@ -295,7 +295,7 @@ lib/
   facilitator.ts       one x402 facilitator per network, plus logging hooks
   cache.ts             ledger reads cached in Postgres (per network)
   facilitator-http.ts  request parsing shared by /verify and /settle
-  guards.ts            allowlist, dust floors, fee cap, rate limits, balance, mainnet switch
+  guards.ts            allowlist, dust floors, fee cap, rate limits, fee-account balance
   bazaar.ts            the marketplace: verified merchant endpoints
   hcs.ts               HCS-2 registry mirror of the Bazaar
   db.ts / schema.ts    payment log and Bazaar tables, created on first use

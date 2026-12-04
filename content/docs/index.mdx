@@ -8,7 +8,7 @@ Your endpoint answers an unpaid request with `402 Payment Required` and the term
 
 ## What you get
 
-- **Both networks from one URL.** Hedera testnet (`hedera:testnet`) and mainnet (`hedera:mainnet`). x402 carries the network inside the payment, and each network has its own fee payer, advertised in `/supported`. The header toggle switches which network these docs, the log and the Bazaar show.
+- **Testnet now, mainnet when you are ready.** It runs on Hedera testnet (`hedera:testnet`). Mainnet (`hedera:mainnet`) is built in and switched on by one variable, with no migration: see [enable mainnet](/docs/quickstart-mainnet). Once on, both are served from one URL, each with its own fee payer.
 - **USDC and HBAR.** Circle's USDC (an HTS token) is the default, and `price: "$0.01"` resolves to it on its own. Native HBAR works too, priced in tinybars. See [supported assets](/docs/supported-assets).
 - **The official SDK.** Verification and settlement are `@x402/hedera`, the x402 Foundation's own Hedera implementation, unmodified. We wire it up; we do not reimplement it.
 - **A marketplace.** The [Bazaar](/bazaar) lists merchants and their endpoints once their live `402` proves they are paid. Agents query it through the standard discovery extension, and every listing is mirrored to an [HCS-2 registry](/docs/hcs-registry) on Hedera itself.

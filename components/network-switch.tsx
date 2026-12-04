@@ -2,14 +2,17 @@
 
 import { useId } from "react";
 import { LayoutGroup, motion } from "motion/react";
-import { NETWORK_KEYS } from "@/lib/networks";
 import { useNetwork } from "./network-provider";
 
-/** Segmented mainnet/testnet control in the liquid-metal style. The dot colour marks the network. */
+/**
+ * Segmented mainnet/testnet control in the liquid-metal style. The dot colour
+ * marks the network. Hidden while only one network is served (testnet-only).
+ */
 export function NetworkSwitch() {
-  const { key, setNetwork } = useNetwork();
+  const { key, setNetwork, networks } = useNetwork();
   // The switch renders twice (header and phone menu); scope each underline.
   const group = useId();
+  if (networks.length < 2) return null;
 
   return (
     <LayoutGroup id={group}>
@@ -18,7 +21,7 @@ export function NetworkSwitch() {
       aria-label="Network"
       className="net-switch flex h-[var(--btn-h)] items-center gap-1"
     >
-      {NETWORK_KEYS.map((candidate) => {
+      {networks.map((candidate) => {
         const active = candidate === key;
         const dot = candidate === "mainnet" ? "bg-mainnet" : "bg-testnet";
         return (
