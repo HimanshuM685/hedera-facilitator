@@ -1,0 +1,8 @@
+# Keeps secrets and local junk out of `vercel` CLI uploads.
+.env
+.env.*
+!.env.example
+.claude/
+graphify-out/
+.next/
+node_modules/

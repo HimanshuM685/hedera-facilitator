@@ -102,7 +102,9 @@ Choose one of these options.
 
 ### Option A: Vercel
 
-`vercel.json` is included, so no build settings are needed.
+`vercel.json` sets everything the dashboard would: Next.js, `pnpm install --frozen-lockfile`, `pnpm build`, region `iad1` (US East; put your Neon database there too). `package.json` pins pnpm 9 and Node 22+. Leave the dashboard's build settings on their defaults. Environment variables are the only thing you enter there, because secrets never go in the repo.
+
+No Git integration, or the clone fails? Deploy from your machine instead: `npx vercel --prod` uploads the working directory (`.vercelignore` keeps `.env` and local files out) and uses the same `vercel.json`.
 
 1. Import the repository in Vercel. The framework is detected as Next.js.
 2. Add the environment variables from step 4 for **Production**, and for Preview if you want preview deployments to work. Set `NEXT_PUBLIC_FACILITATOR_URL` to the production domain.
@@ -196,4 +198,5 @@ Then set the variable and redeploy. `/supported` will list `hedera:mainnet` with
 | `/logs` and `/bazaar` are empty | `DATABASE_URL` is unset or unreachable. `/health` shows `"db"`. |
 | Docs snippets show `localhost` | `NEXT_PUBLIC_FACILITATOR_URL` was set after the build. Redeploy. |
 | Nothing appears on the HCS topic | `NEXT_PUBLIC_FACILITATOR_URL` is unset at runtime, `hcs:init` wasn't run for that network, or the 30 messages/minute cap was hit (it catches up at the endpoint's next check). |
+| Vercel: "There was a permanent problem cloning the repo" | Vercel can't reach the repo; no file in it can fix this. Give the Vercel GitHub app access to the repo (GitHub → Settings → Applications → Vercel → Configure), or reconnect it under Project → Settings → Git. Or deploy with `npx vercel --prod`. |
 | A Bazaar endpoint stays `mismatch` | Its live `402` doesn't pay the registered `payTo` on a served network. Fix the `402`, then register again. |
