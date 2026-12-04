@@ -1,0 +1,61 @@
+The full path of one payment, and exactly what this facilitator can and cannot do with it.
+
+## The sequence
+
+1. The payer calls your endpoint. Your middleware answers `402` with `accepts`: `scheme: "exact"`, `network`, `asset`, `amount`, `payTo`, `maxTimeoutSeconds`, and `extra.feePayer` — our account, copied from our `/supported`.
+2. The payer's client builds a `TransferTransaction`:
+   - transaction id generated from `extra.feePayer`, so **we** are the fee payer;
+   - `−amount` of the asset from the payer, `+amount` to `payTo`;
+   - frozen, signed by the payer, and sent base64-encoded as `payload.transaction`.
+3. Your middleware sends it to `POST /verify`.
+4. We run the guards (allowlist, floor, fee cap, rate limits), then `@x402/hedera` verifies it. Nothing is submitted.
+5. Your handler runs.
+6. Your middleware sends the same payload to `POST /settle`. We re-verify, add our signature, submit, and wait for the receipt.
+7. Hedera reaches consensus in a few seconds. The money is with `payTo`; the network fee is charged to us. Your middleware returns `200` with the transaction id in `PAYMENT-RESPONSE`.
+
+## What the payer signs
+
+The whole transaction body: every transfer, the fee payer, the maximum fee, the node, the start time and the validity duration (≤ 180 s). Hedera verifies each signature against the exact body bytes, so nothing in it can change after signing.
+
+## What we do on `/verify`
+
+Our guards, cheapest first — none of these touch the network:
+
+1. Network is one we serve; scheme is `exact`.
+2. Asset is allowlisted on that network (USDC or HBAR).
+3. Amount is a positive integer at or above the dust floor.
+4. The transaction's `maxTransactionFee` — the most the network may charge *us* — is under our cap.
+5. Rate limits per IP, payer, `payTo`, and globally.
+
+Then `@x402/hedera` enforces the scheme spec:
+
+- it is a plain `TransferTransaction` (not scheduled, no other operations);
+- its transaction id names our fee payer, and our account is never debited;
+- the net transfer of the asset to `payTo` is exactly `amount`, nobody else is credited, and HBAR nets to zero;
+- `payTo` is an existing `0.0.x` account (alias policy `reject`);
+- the payer's signature verifies against the payer's **on-chain key** from the mirror node, including key lists and threshold keys;
+- a preflight on the mirror node: balance and token association for payer and `payTo`.
+
+## What we do on `/settle`
+
+Everything in `/verify` again, plus the mainnet switch and a check that our fee account holds enough HBAR. Then we sign as fee payer and submit. A transaction that reached a node but could not be confirmed in time comes back as `settlement_pending` with its transaction id: check it on HashScan before treating the payment as failed. Hedera rejects a duplicate transaction id, so a retry cannot pay twice.
+
+## The trust model
+
+| We can | We cannot |
+| --- | --- |
+| Decline to submit | Change the amount, recipient or token |
+| Submit late, within the validity window | Submit after the window (≤ 180 s) |
+| See your payer and `payTo` account ids | Hold your money — it moves payer → `payTo` in one transfer |
+| Be charged the network fee | Charge the payer any fee |
+
+## Hedera details that matter here
+
+- **Token association.** An HTS token can only be held by associated accounts. An unassociated payer or `payTo` fails preflight at `/verify`, before anything costs anything.
+- **Node pinning.** A transaction is signed per node. Wallets signing over WalletConnect sign a single node's body, so their transaction is pinned to one node; ours is submitted to that node.
+- **Validity window.** At most 180 seconds from the transaction's start. A `402` with a larger `maxTimeoutSeconds` cannot stretch it.
+- **Finality.** Hedera consensus is final, typically 3–5 seconds. There are no reorgs to wait out.
+
+## Where the fee actually goes
+
+Each settlement is one CryptoTransfer, billed to our account. The [log](/logs) records the fee charged for each, read from the mirror node's transaction record (`charged_tx_fee`).

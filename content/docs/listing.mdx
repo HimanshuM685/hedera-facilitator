@@ -1,0 +1,54 @@
+How this facilitator meets the x402 facilitator standard, and how it is listed — on the x402 ecosystem page, in the Bazaar, and on Hedera.
+
+## The facilitator standard
+
+A facilitator is anything that implements the x402 v2 facilitator interface. Everything below is checked by this repository's tests or by `pnpm smoke`.
+
+| Requirement | Here |
+| --- | --- |
+| `POST /verify` — judge a payment without moving money | Yes. Returns the standard `VerifyResponse`. |
+| `POST /settle` — execute it and return the transaction | Yes. Standard `SettleResponse`, `settlement_pending` when unconfirmed. |
+| `GET /supported` — advertise `kinds`, `extensions`, `signers` | Yes. Concrete `hedera:testnet` / `hedera:mainnet` kinds, never a wildcard. |
+| Scheme implementation | `@x402/hedera`'s `exact` facilitator, unmodified. |
+| Network-specific `extra` | `extra.feePayer` per network, as the Hedera scheme spec requires. |
+| Discovery extension | `bazaar` advertised; `/discovery/resources` and `/discovery/search` in the official shapes. |
+| Standard clients work unmodified | `HTTPFacilitatorClient`, `withBazaar`, `@x402/fetch` — exercised by `pnpm smoke` and `/test`. |
+
+## The rules we enforce
+
+From the [exact scheme on Hedera](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md), via `@x402/hedera`:
+
+- only a plain `TransferTransaction`, not scheduled, no other operations;
+- the transaction id's account is our advertised `feePayer`, and that account is never a net sender;
+- the net credit to `payTo` is exactly `amount`, nobody else is credited, and HBAR nets to zero;
+- the payer's signature verifies against the payer's on-chain key (key lists and thresholds included);
+- `payTo` must be an existing account (alias policy `reject`, documented as the spec asks);
+- a submitted transaction id cannot be settled twice.
+
+And our own, stricter policy on top (the spec allows stricter): an asset allowlist, dust floors, a cap on `maxTransactionFee`, rate limits, a fee-account balance floor, a mainnet switch. See [limits](/docs/limits).
+
+## The x402 ecosystem listing
+
+The x402 Foundation lists production facilitators in [`docs/dev-tools/facilitators.md`](https://github.com/x402-foundation/x402/blob/main/docs/dev-tools/facilitators.md) of the x402 repository: a curated table, one row per facilitator, added by pull request. It is a selection, not a catalogue, so a listing is a request.
+
+Before asking:
+
+- deploy at a stable public HTTPS URL;
+- run `pnpm smoke` against that URL on testnet, and on mainnet if you enable it;
+- make sure `/supported` and `/health` answer publicly.
+
+The row to propose, with your URL and name filled in:
+
+```markdown
+| [Hedera x402 Facilitator](https://your-facilitator.example) | Open-source x402 v2 facilitator for Hedera mainnet and testnet: `exact` payments in USDC and HBAR, settled as fee payer so payers need no HBAR, with a verified Bazaar mirrored to an HCS-2 registry |
+```
+
+The file is alphabetical except for its last entries; follow its order, and keep the description to one line in the style of its neighbours.
+
+## The Bazaar listing
+
+Merchants are listed in this facilitator's own marketplace once their live `402` proves it pays them. See [List your API in the Bazaar](/docs/bazaar).
+
+## The on-ledger listing
+
+The facilitator registers itself, and every verified endpoint, on an HCS-2 topic. See [HCS-2 registry](/docs/hcs-registry).

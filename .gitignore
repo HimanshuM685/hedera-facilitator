@@ -1,0 +1,15 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+.env
+.env.local
+
+# Generated tool output
+graphify-out/
+
+.DS_Store
+
+# Local tool config (holds a throwaway dev key)
+.claude/

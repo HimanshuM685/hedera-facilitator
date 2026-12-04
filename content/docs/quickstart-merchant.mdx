@@ -1,0 +1,160 @@
+Put a price on an HTTP route. A request without payment gets `402`; a paid one runs your handler, and the money lands in your Hedera account.
+
+You use the **standard x402 packages, unmodified**. Nothing here is specific to us except one URL: you point the official `HTTPFacilitatorClient` at this facilitator.
+
+## 1. Install
+
+<NetCode lang="bash">
+{`npm install @x402/core @x402/hedera @x402/express`}
+</NetCode>
+
+You need a Hedera account to be paid into (`payTo`), on <NetVal k="networkName" mono={false} />. To receive USDC it must be **associated** with the USDC token <NetVal k="usdc" /> — see [token association](/docs/supported-assets#token-association). HBAR needs no association.
+
+## 2. Price the route (Express)
+
+<NetCode filename="server.ts">
+{`import express from "express";
+import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactHederaScheme } from "@x402/hedera/exact/server";
+
+const app = express();
+
+const facilitatorClient = new HTTPFacilitatorClient({ url: "{{facilitatorUrl}}" });
+const resourceServer = new x402ResourceServer(facilitatorClient)
+  .register("{{caip2}}", new ExactHederaScheme());
+
+app.use(
+  paymentMiddleware(
+    {
+      "GET /api/report": {
+        accepts: {
+          scheme: "exact",
+          network: "{{caip2}}",
+          payTo: "0.0.YourAccount",
+          price: "$0.01", // 0.01 USDC ({{usdc}})
+        },
+        description: "One generated report",
+      },
+    },
+    resourceServer,
+  ),
+);
+
+app.get("/api/report", (_req, res) => res.json({ report: "the paid content" }));
+app.listen(3000);`}
+</NetCode>
+
+That is the whole integration. On startup the resource server reads our `/supported` and copies our fee payer account into every `402` it sends as `extra.feePayer` — you never configure it.
+
+## The explicit price form
+
+`"$0.01"` resolves through `@x402/hedera`'s default asset table to USDC. To be explicit, or to charge in **HBAR**, give the asset and the amount in its base units:
+
+<NetCode filename="price">
+{`// 0.01 USDC — USDC has 6 decimals
+price: { asset: "{{usdc}}", amount: "10000" },
+
+// 0.05 HBAR — HBAR is priced in tinybars (8 decimals)
+price: { asset: "0.0.0", amount: "5000000" },`}
+</NetCode>
+
+To accept either, list two entries in `accepts`; the payer pays with whichever it holds. Put USDC first: a `$` price never selects HBAR, and most agents hold USDC. The values we serve are listed at [/assets](/assets).
+
+## Hono
+
+<NetCode filename="server.ts">
+{`import { Hono } from "hono";
+import { paymentMiddleware, x402ResourceServer } from "@x402/hono";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactHederaScheme } from "@x402/hedera/exact/server";
+
+const app = new Hono();
+const server = new x402ResourceServer(new HTTPFacilitatorClient({ url: "{{facilitatorUrl}}" }))
+  .register("{{caip2}}", new ExactHederaScheme());
+
+app.use(
+  paymentMiddleware(
+    {
+      "GET /api/report": {
+        accepts: { scheme: "exact", network: "{{caip2}}", payTo: "0.0.YourAccount", price: "$0.01" },
+        description: "One generated report",
+      },
+    },
+    server,
+  ),
+);
+
+app.get("/api/report", (c) => c.json({ report: "the paid content" }));
+export default app;`}
+</NetCode>
+
+## Next.js
+
+API routes use `withX402`. It settles only after your handler returns a status below 400, so a request that fails inside your code does not charge the customer.
+
+<NetCode filename="app/api/report/route.ts">
+{`import { NextRequest, NextResponse } from "next/server";
+import { withX402, x402ResourceServer } from "@x402/next";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactHederaScheme } from "@x402/hedera/exact/server";
+
+const server = new x402ResourceServer(new HTTPFacilitatorClient({ url: "{{facilitatorUrl}}" }))
+  .register("{{caip2}}", new ExactHederaScheme());
+
+const handler = async (_: NextRequest) => NextResponse.json({ report: "the paid content" });
+
+export const GET = withX402(
+  handler,
+  {
+    accepts: { scheme: "exact", network: "{{caip2}}", payTo: "0.0.YourAccount", price: "$0.01" },
+    description: "One generated report",
+  },
+  server,
+);`}
+</NetCode>
+
+## Using other chains alongside Hedera
+
+Keep your existing facilitator for the chains it serves and add ours for Hedera. `x402ResourceServer` takes an array of facilitator clients and routes each payment to the first one that advertises its network.
+
+<NetCode filename="server.ts">
+{`import { HTTPFacilitatorClient } from "@x402/core/server";
+import { x402ResourceServer } from "@x402/express";
+import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { ExactHederaScheme } from "@x402/hedera/exact/server";
+
+const resourceServer = new x402ResourceServer([
+  new HTTPFacilitatorClient({ url: "{{facilitatorUrl}}" }),           // Hedera
+  new HTTPFacilitatorClient({ url: "https://x402.org/facilitator" }), // Base Sepolia, etc.
+])
+  .register("{{caip2}}", new ExactHederaScheme())
+  .register("eip155:84532", new ExactEvmScheme());
+
+// accepts: [
+//   { scheme: "exact", network: "{{caip2}}",    payTo: "0.0.YourAccount", price: "$0.01" },
+//   { scheme: "exact", network: "eip155:84532", payTo: "0xYourAddress",   price: "$0.01" },
+// ]`}
+</NetCode>
+
+## Verify it works
+
+<NetCode lang="bash">
+{`curl -i http://localhost:3000/api/report`}
+</NetCode>
+
+You want a `402` and a `PAYMENT-REQUIRED` header. Base64-decode it and check `asset`, `amount`, `payTo`, and that `extra.feePayer` is our account from `/supported`. If `feePayer` is missing, your server could not reach our `/supported` at startup.
+
+Then point an agent at it: [pay for an endpoint](/docs/quickstart-agent).
+
+## Get discovered
+
+Add a name, icon, tags and input/output docs to your route and you are listed in the [Bazaar](/bazaar), where agents look for APIs to pay. Listing happens after your first settled payment, or right away if you register. See [List your API in the Bazaar](/docs/bazaar).
+
+## Things to get right before production
+
+- **`payTo` is where the money lands.** It is in the payer's signed transaction, so neither we nor anyone else can redirect it — but a typo sends every payment to the typo. Check it on HashScan.
+- **Associate your `payTo` with USDC.** An unassociated account cannot receive it; every payment would fail `/verify`. If you would rather not manage associations, set `maxAutomaticTokenAssociations` on the account.
+- **Use a plain `0.0.x` account.** An EVM-alias `payTo` is refused (alias policy `reject`).
+- **Charge above the dust floor.** We refuse to sponsor payments below 0.01 USDC or 0.01 HBAR. See [limits](/docs/limits).
+- **Handle a 402 that stays 402.** Settlement can fail after a valid verification — an expired transaction (Hedera's validity window is at most 180 seconds), a balance that changed, our fee account running low. Treat it as a retryable failure, not a sale.

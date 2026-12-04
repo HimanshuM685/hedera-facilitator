@@ -1,0 +1,30 @@
+Mainnet moves real USDC and HBAR, and every settlement costs the facilitator real HBAR. A deployment only serves it when its operator sets `HEDERA_NETWORK=mainnet`.
+
+## Before you point anything at it
+
+- `curl <facilitator>/supported` lists `hedera:mainnet`. A testnet deployment answers mainnet payments with `400 unsupported_network`.
+- Your `payTo` is a **mainnet** account, associated with mainnet USDC `0.0.456858`. Testnet account ids mean nothing on mainnet.
+- Your prices are what you mean. `price: "$0.01"` is one cent; `amount: "10000"` is one cent of USDC; `amount: "10000"` in HBAR is 0.0001 HBAR and below our floor.
+- You handle settlement failure as a failed sale.
+
+## Network details
+
+| | |
+| --- | --- |
+| CAIP-2 | `hedera:mainnet` |
+| USDC | `0.0.456858` (Circle-issued, 6 decimals) |
+| HBAR | `0.0.0` (tinybars, 8 decimals) |
+| Mirror node | `https://mainnet-public.mirrornode.hedera.com` |
+| Explorer | `https://hashscan.io/mainnet` |
+
+## Switching your config
+
+Change `network`, `payTo` and (if explicit) `asset`. See [choose a network](/docs/choose-a-network#switching-an-existing-integration).
+
+## Getting USDC onto Hedera
+
+Circle issues USDC natively on Hedera — no bridge or wrapped token. Exchanges and wallets such as HashPack can deposit it directly. Associate the account with `0.0.456858` first.
+
+## Running your own fee payer on mainnet
+
+If you self-host: create a dedicated mainnet account, fund it with only the HBAR you are willing to spend on fees, and run a deployment with `HEDERA_NETWORK=mainnet`, `HEDERA_ACCOUNT_ID` and `HEDERA_PRIVATE_KEY` set to it. A crypto transfer costs roughly $0.0001–0.001 in HBAR. See [self-host](/docs/self-host) and [limits](/docs/limits).

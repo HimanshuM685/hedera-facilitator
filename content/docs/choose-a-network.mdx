@@ -1,0 +1,42 @@
+A Hedera account exists on one network only, so each facilitator deployment serves one network, set by `HEDERA_NETWORK`. Check which with `/supported`. Pick the facilitator URL that serves the network you price in.
+
+## Which one do I want
+
+- **Testnet** (`hedera:testnet`) while you build. Accounts are free from the [Hedera portal](https://portal.hedera.com), and test USDC comes from [Circle's faucet](https://faucet.circle.com).
+- **Mainnet** (`hedera:mainnet`) when the money is real. Read [mainnet setup](/docs/quickstart-mainnet) first.
+
+## The toggle
+
+The switch in the header changes every network-specific value in these docs: token ids, mirror URLs, CAIP-2 strings, code samples. Prose is written once; the values follow the toggle. You are reading about <NetVal k="networkName" mono={false} />.
+
+## What differs in practice
+
+| | Testnet | Mainnet |
+| --- | --- | --- |
+| CAIP-2 | `hedera:testnet` | `hedera:mainnet` |
+| USDC token | `0.0.429274` | `0.0.456858` |
+| HBAR | `0.0.0` | `0.0.0` |
+| Mirror node | `testnet.mirrornode.hedera.com` | `mainnet-public.mirrornode.hedera.com` |
+| Explorer | `hashscan.io/testnet` | `hashscan.io/mainnet` |
+| Fee payer | our testnet account | a different, mainnet account |
+
+Hedera accounts exist per network. The same `0.0.x` number on testnet and mainnet is two unrelated accounts, which is why the fee payer differs and why your `payTo` must be an account on the network you price in.
+
+## Switching an existing integration
+
+Change three things, nothing else:
+
+<NetCode filename="diff">
+{`- network: "hedera:testnet",
++ network: "hedera:mainnet",
+- payTo: "0.0.<your testnet account>",
++ payTo: "0.0.<your mainnet account>",
+- price: { asset: "0.0.429274", amount: "10000" },
++ price: { asset: "0.0.456858", amount: "10000" },`}
+</NetCode>
+
+With `price: "$0.01"` the asset follows the network on its own, and only `network` and `payTo` change. The fee payer is never configured by hand: your resource server copies it from our `/supported` for whichever network the route uses.
+
+## Separate logs
+
+Each network has its own payment log and stats. The [log page](/logs) follows the toggle.

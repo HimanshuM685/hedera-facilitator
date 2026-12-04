@@ -1,0 +1,43 @@
+This is an [x402](https://docs.x402.org) v2 facilitator for [Hedera](https://docs.hedera.com). It lets your HTTP endpoint charge per request in USDC or HBAR, and it pays the network fee so your customer does not have to.
+
+Concretely: a payer who holds nothing but USDC can pay your API. No HBAR to buy first, no wallet popup to submit a transaction — just a signature their wallet or agent produces offline.
+
+## The one-paragraph version
+
+Your endpoint answers an unpaid request with `402 Payment Required` and the terms, including our **fee payer** account. The payer builds a Hedera `TransferTransaction` moving the price to you, whose transaction id names our account, signs it, and hands it over. It is not submitted. Your server passes it to this facilitator, which checks it, adds our signature as fee payer, submits it, and pays the HBAR network fee. The money moves **directly from payer to you** in one transfer. We never hold it.
+
+## What you get
+
+- **Testnet or mainnet.** Each deployment serves one Hedera network (`hedera:testnet` or `hedera:mainnet`), because a fee-payer account exists on one network only. `/supported` says which. The toggle in the header switches which network these docs describe.
+- **USDC and HBAR.** Circle's USDC (an HTS token) is the default, and `price: "$0.01"` resolves to it on its own. Native HBAR works too, priced in tinybars. See [supported assets](/docs/supported-assets).
+- **The official SDK.** Verification and settlement are `@x402/hedera`, the x402 Foundation's own Hedera implementation, unmodified. We wire it up; we do not reimplement it.
+- **A marketplace.** The [Bazaar](/bazaar) lists merchants and their endpoints once their live `402` proves they are paid. Agents query it through the standard discovery extension, and every listing is mirrored to an [HCS-2 registry](/docs/hcs-registry) on Hedera itself.
+- **A public log.** Every settlement, with its HashScan link and the HBAR we spent on it: [transaction log](/logs).
+- **Standard clients.** `@x402/express`, `@x402/hono`, `@x402/next`, `@x402/fetch`, `@x402/axios` all work unmodified.
+
+## Check it is up
+
+<NetCode lang="bash">
+{`curl -s {{facilitatorUrl}}/supported | jq
+curl -s {{facilitatorUrl}}/assets    | jq
+curl -s {{facilitatorUrl}}/health    | jq`}
+</NetCode>
+
+`/supported` tells you which networks are live and which account pays the fees (`extra.feePayer`). `/assets` gives you the exact `accepts` values to paste into your route.
+
+## Where to go next
+
+- Never seen x402 before → [what is x402](/docs/what-is-x402)
+- You have an API and want to charge for it → [charge for an endpoint](/docs/quickstart-merchant)
+- You have an agent that needs to pay → [pay for an endpoint](/docs/quickstart-agent)
+- You want to know exactly what we can do with your signature → [how it works](/docs/how-it-works)
+- You run a facilitator and want to know how this one meets the standard → [facilitator listing](/docs/listing)
+
+## Honest limitations
+
+- The `exact` scheme with `cryptoTransfer` only. The spec's `transferExecutor` method (contract-held funds) needs admitted executor contracts and is not enabled.
+- Allowlisted assets only. A fee payer that co-signs any token it is handed is a free fee faucet for spam.
+- Pay-to must be an existing `0.0.x` account (alias policy `reject`): paying an alias would auto-create an account at our expense.
+- HTS tokens must be associated with both payer and pay-to before a payment. That is Hedera, not us, and the payment is rejected at `/verify` if they are not.
+- One network per deployment; mainnet is opt-in (`HEDERA_NETWORK=mainnet`). See [limits](/docs/limits).
+- Single instance: rate-limit counters live in process memory.

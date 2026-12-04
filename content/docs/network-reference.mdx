@@ -1,0 +1,53 @@
+Everything network-specific, for the network selected in the header.
+
+## Currently selected: <NetVal k="networkName" mono={false} />
+
+<NetField label="CAIP-2" k="caip2" />
+<NetField label="USDC token" k="usdc" />
+<NetField label="HBAR" k="hbar" />
+<NetField label="Mirror node" k="mirror" />
+<NetField label="Explorer" k="explorer" />
+<NetField label="Account faucet" k="faucet" />
+<NetField label="USDC faucet" k="usdcFaucet" />
+
+## Both networks side by side
+
+| | Testnet | Mainnet |
+| --- | --- | --- |
+| CAIP-2 | `hedera:testnet` | `hedera:mainnet` |
+| USDC | `0.0.429274` | `0.0.456858` |
+| Mirror node | `https://testnet.mirrornode.hedera.com` | `https://mainnet-public.mirrornode.hedera.com` |
+| Explorer | `https://hashscan.io/testnet` | `https://hashscan.io/mainnet` |
+| Faucet | [portal.hedera.com](https://portal.hedera.com), [faucet.circle.com](https://faucet.circle.com) | — |
+
+## Hedera details that affect a facilitator
+
+- **Fee payer is a field, not a role.** The account in the transaction id pays the fee. That is what makes fee sponsorship native here — no relayer contract, no meta-transaction.
+- **Accounts, not addresses.** Payers and merchants are `0.0.x` ids. Accounts may also have an EVM alias; we accept only `0.0.x` as `payTo`.
+- **Keys are on-ledger.** An account's key (ED25519, ECDSA secp256k1, or a key list / threshold key) is read from the mirror node to verify the payer's signature.
+- **Token association.** HTS tokens require association before an account can hold them.
+- **Fixed USD-denominated fees.** Hedera prices transactions in USD, charged in HBAR at the current exchange rate. A crypto transfer costs a fraction of a cent.
+- **180-second validity.** A transaction is valid for at most 180 seconds after its start time.
+- **Finality in seconds.** Consensus is final; no confirmations to wait for.
+
+## Mirror node API
+
+What this facilitator reads:
+
+| Path | Used for |
+| --- | --- |
+| `/api/v1/accounts/{id}` | Payer key, HBAR balance, fee account balance |
+| `/api/v1/accounts/{id}/tokens?token.id=` | Token balance and association |
+| `/api/v1/tokens/{id}` | `verify-assets`: type, decimals, custom fees |
+| `/api/v1/transactions/{id}` | Fee charged, for the log |
+| `/api/v1/blocks?limit=1` | Latest block, for `/health` |
+| `/api/v1/topics/{id}/messages` | Reading the HCS-2 registry |
+
+Mirror nodes trail consensus by a few seconds.
+
+## Useful links
+
+- [Hedera docs](https://docs.hedera.com)
+- [x402 exact scheme on Hedera](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md)
+- [`@x402/hedera` on npm](https://www.npmjs.com/package/@x402/hedera)
+- [HashScan](https://hashscan.io)

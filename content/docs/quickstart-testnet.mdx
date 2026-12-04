@@ -1,0 +1,72 @@
+Run a real payment end to end on Hedera testnet. Everything here is free.
+
+## What you need, and what you do not
+
+- **Two testnet accounts**: a payer and a merchant (`payTo`). The payer does not need HBAR to pay in USDC — this facilitator pays the fee. It needs a little HBAR only once, to associate with USDC.
+- **No HBAR for fees, ever.** That is the point.
+
+## 1. Network details
+
+<NetField label="Network" k="networkName" />
+<NetField label="CAIP-2" k="caip2" />
+<NetField label="USDC token" k="usdc" />
+<NetField label="Mirror node" k="mirror" />
+<NetField label="Explorer" k="explorer" />
+<NetField label="Account faucet" k="faucet" />
+
+## 2. Create accounts
+
+Sign in to [portal.hedera.com](https://portal.hedera.com), create a testnet account, and note its id (`0.0.x`) and private key. The portal funds new accounts with test HBAR. Make two: payer and merchant.
+
+## 3. Associate both with USDC
+
+An HTS token can only be held by accounts associated with it. The portal does not expose this, so use the SDK once per account:
+
+<NetCode filename="associate.ts">
+{`import { AccountId, Client, PrivateKey, TokenAssociateTransaction, TokenId } from "@x402/hedera";
+
+const accountId = process.env.ACCOUNT_ID!;
+const key = PrivateKey.fromStringECDSA(process.env.PRIVATE_KEY!);
+const client = Client.forTestnet().setOperator(AccountId.fromString(accountId), key);
+
+const receipt = await new TokenAssociateTransaction()
+  .setAccountId(AccountId.fromString(accountId))
+  .setTokenIds([TokenId.fromString("{{usdc}}")])
+  .execute(client)
+  .then((response) => response.getReceipt(client));
+
+console.log(receipt.status.toString()); // SUCCESS
+client.close();`}
+</NetCode>
+
+## 4. Get test USDC
+
+At [faucet.circle.com](https://faucet.circle.com), choose **Hedera Testnet** and paste the payer's account id. The account must already be associated, or the mint fails.
+
+## 5. Run the whole loop
+
+**In a browser:** the [test page](/test) connects HashPack (or any Hedera WalletConnect wallet), signs, and runs `/verify` and `/settle`, then shows your HBAR balance unchanged.
+
+**From a script**, in a checkout of this repository:
+
+<NetCode lang="bash">
+{`SMOKE_PAYER_ACCOUNT_ID=0.0.payer \\
+SMOKE_PAYER_PRIVATE_KEY=... \\
+SMOKE_PAY_TO=0.0.merchant \\
+pnpm smoke -- --url={{facilitatorUrl}}
+
+# or pay in HBAR (0.01 HBAR):
+pnpm smoke -- --url={{facilitatorUrl}} --asset=hbar --amount=1000000`}
+</NetCode>
+
+It asserts the payer's USDC fell by exactly the amount, the merchant's rose by exactly the amount, the payer's **HBAR did not move**, and the facilitator's HBAR did.
+
+## 6. Check our testnet status
+
+<NetCode lang="bash">
+{`curl -s {{facilitatorUrl}}/health | jq .network`}
+</NetCode>
+
+## Ready for real money
+
+[Mainnet setup](/docs/quickstart-mainnet).

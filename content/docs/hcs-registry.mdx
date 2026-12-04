@@ -1,0 +1,51 @@
+The [Bazaar](/bazaar) lives in this facilitator's database. It is also mirrored onto Hedera itself as an **HCS-2 topic registry**, so anyone can read which x402 endpoints are listed — and when they were added or removed — straight from a mirror node, without trusting this site.
+
+## What HCS-2 is
+
+[HCS-2](https://hol.org/docs/standards/hcs-2/) is a Hashgraph Online standard for registries kept as messages on a Hedera Consensus Service topic. A `register` message adds an entry; a `delete` message removes one by the sequence number of its `register`. Consensus timestamps order everything, and the topic's submit key means only this facilitator can write to it.
+
+Our topic memo is `hcs-2:0:86400` — HCS-2, indexed (readers replay every message, which is what makes `delete` valid), 24-hour cache TTL.
+
+## What gets published
+
+| When | Message |
+| --- | --- |
+| `pnpm hcs:init` | `register` for the facilitator itself, `metadata` → our `/supported` |
+| An endpoint becomes verified | `register`, `metadata` → our `/api/bazaar/<payTo>` |
+| It stops verifying (mismatch, unreachable) | `delete` with the `uid` of its `register` |
+
+A register message:
+
+```json
+{
+  "p": "hcs-2",
+  "op": "register",
+  "t_id": "0.0.7777",
+  "metadata": "https://facilitator.example/api/bazaar/0.0.1234",
+  "m": "x402 GET https://acme.example/x402/report payTo 0.0.1234"
+}
+```
+
+`t_id` is the registry topic itself: an x402 endpoint has no topic of its own, and the standard requires the field. The entry is a pointer; `metadata` resolves to the merchant's full, verified listing. Each message costs our fee account about $0.0001. Publishing happens after the response is sent and never blocks a payment; the registry lives on the network the deployment serves.
+
+## Reading it
+
+<NetCode lang="bash">
+{`# Topic id and links
+curl -s {{facilitatorUrl}}/api/registry | jq
+
+# Raw messages from the mirror node (message bodies are base64)
+TOPIC=$(curl -s {{facilitatorUrl}}/api/registry | jq -r '.registries[0].topic')
+curl -s "{{mirror}}/api/v1/topics/$TOPIC/messages?limit=100" \\
+  | jq -r '.messages[] | "\\(.sequence_number) \\(.message | @base64d)"'`}
+</NetCode>
+
+To rebuild the current listing: replay messages in order, add each `register` keyed by its sequence number, and drop the one each `delete` names by `uid`.
+
+## Running your own
+
+<NetCode lang="bash">
+{`pnpm hcs:init   # on HEDERA_NETWORK`}
+</NetCode>
+
+It creates the topic (memo `hcs-2:0:86400`, submit and admin key = your fee account's key), registers the facilitator, and prints the `HCS_TOPIC_ID` line to add to your environment. With no topic configured, nothing is published.

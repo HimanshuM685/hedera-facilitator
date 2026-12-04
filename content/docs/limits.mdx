@@ -1,0 +1,50 @@
+This is a public service that pays Hedera network fees out of its own HBAR, so it has to have limits. They exist to stop one caller draining the fee account everyone shares — not to meter you.
+
+Nothing is ever submitted when a limit refuses a request, so a `429` or `503` costs you nothing but a retry.
+
+## Rate limits
+
+Counted per 60-second window. The first one you exceed is the one you hit.
+
+| Scope | Default | Why |
+| --- | --- | --- |
+| Per client IP | 120 / min | Blunt instrument against a loop |
+| Per payer account | 30 / min | One agent cannot crowd out the rest |
+| Per `payTo` (merchant) | 120 / min | One merchant cannot either |
+| Facilitator-wide | 1200 / min | Bounds our mirror-node fan-out |
+
+The payer is read from the signed transaction, not a header, so it is the one bucket a caller cannot rotate. A refusal is `429` with a `Retry-After` header in seconds.
+
+## Minimum payment
+
+| Asset | Floor | `amount` |
+| --- | --- | --- |
+| USDC | 0.01 USDC | `10000` |
+| HBAR | 0.01 HBAR | `1000000` tinybars |
+
+A Hedera crypto transfer costs a fraction of a US cent in HBAR. Below these floors the fee stops being small next to the payment. Payments under the floor are rejected with `amount_below_minimum`. There is no maximum: the amount is fixed by the payer's own signature.
+
+## Maximum fee per transaction
+
+The payer builds the transaction, so the payer sets `maxTransactionFee` — the most the network may charge **us** for it. We refuse to co-sign one that allows more than **2 HBAR**, with `max_transaction_fee_too_high`. A real transfer is charged far less; the cap stops a single request costing us an unbounded amount.
+
+## The fee account
+
+There is no daily fee budget. Settlement is limited by the fee account's HBAR; below the operating floor (5 HBAR) `/settle` returns `503 signer_balance_low` instead of submitting a transaction that would fail. Check it:
+
+<NetCode lang="bash">
+{`curl -s {{facilitatorUrl}}/health | jq '.network | {network, status, feePayer, balanceHbar, estimatedSettlesLeft}'`}
+</NetCode>
+
+## Mainnet is a deliberate switch
+
+A deployment serves one network, chosen by `HEDERA_NETWORK` (default `testnet`). Requests for the other network get `400 unsupported_network`, so nothing on mainnet is touched unless an operator set `HEDERA_NETWORK=mainnet` with a mainnet fee account.
+
+## What is not limited
+
+- `/supported`, `/assets`, `/health` and the log endpoints are only under the per-IP ceiling.
+- `/verify` counts toward the limits but spends nothing.
+
+## If the limits do not fit
+
+They are the `LIMITS` constant in `lib/guards.ts` of a service you can run yourself. [Self-host](/docs/self-host): same code, your fee account. Your merchant config changes by exactly one URL.

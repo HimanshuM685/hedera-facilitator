@@ -1,0 +1,209 @@
+`/verify`, `/settle` and `/supported` are the x402 v2 facilitator interface, so any `@x402/*` client works against them unmodified. `/discovery/*` is the official Bazaar discovery extension. `/assets`, `/health` and `/api/*` are ours.
+
+Base URL: <NetVal k="facilitatorUrl" />
+
+A deployment serves one network (`HEDERA_NETWORK`); `/supported` says which. A payment for the other network gets `400 unsupported_network`.
+
+## POST /verify
+
+Checks a payment without submitting anything. Costs nothing; call it freely.
+
+**Request** — exactly what `HTTPFacilitatorClient` from `@x402/core` sends:
+
+```json
+{
+  "x402Version": 2,
+  "paymentPayload": {
+    "x402Version": 2,
+    "resource": { "url": "https://api.example.com/report" },
+    "accepted": { "...": "the PaymentRequirements this payload satisfies" },
+    "payload": { "transaction": "<base64 TransferTransaction, signed by the payer>" }
+  },
+  "paymentRequirements": {
+    "scheme": "exact",
+    "network": "{{caip2}}",
+    "asset": "{{usdc}}",
+    "amount": "10000",
+    "payTo": "0.0.1234",
+    "maxTimeoutSeconds": 60,
+    "extra": { "feePayer": "0.0.5001" }
+  }
+}
+```
+
+`paymentRequirements` may be omitted, in which case `paymentPayload.accepted` is used.
+
+**Response**
+
+```json
+{ "isValid": true, "payer": "0.0.4242" }
+```
+
+```json
+{ "isValid": false, "invalidReason": "invalid_exact_hedera_payload_signature_invalid", "invalidMessage": "…" }
+```
+
+## POST /settle
+
+Co-signs as fee payer, submits, pays the HBAR fee. Same body as `/verify`.
+
+```json
+{ "success": true, "transaction": "0.0.5001@1765000000.123456789", "network": "{{caip2}}", "payer": "0.0.4242" }
+```
+
+```json
+{ "success": false, "errorReason": "settlement_pending", "errorMessage": "…", "transaction": "0.0.5001@1765000000.123456789", "network": "{{caip2}}" }
+```
+
+`transaction` is a Hedera transaction id; it opens on HashScan at <NetVal k="explorer" />`/transaction/<id>`. `settlement_pending` with a transaction id means it reached a node but was not confirmed in time — check it before treating the payment as failed. Hedera rejects a duplicate transaction id, so a retry can never pay twice.
+
+## GET /supported
+
+```json
+{
+  "kinds": [
+    { "x402Version": 2, "scheme": "exact", "network": "hedera:testnet", "extra": { "feePayer": "0.0.5001" } }
+  ],
+  "extensions": ["bazaar"],
+  "signers": {
+    "hedera:*": ["0.0.5001"],
+    "hedera:testnet": ["0.0.5001"]
+  }
+}
+```
+
+`extra.feePayer` is the account the payer's transaction must name; resource servers copy it into their `402`s.
+
+## GET /assets
+
+Not part of the x402 spec: the copy-paste answer to "what do I put in `accepts`?".
+
+<NetCode lang="bash">
+{`curl -s {{facilitatorUrl}}/assets | jq`}
+</NetCode>
+
+```json
+{
+  "networks": [
+    {
+      "network": "testnet",
+      "caip2": "hedera:testnet",
+      "feePayer": "0.0.5001",
+      "assets": [
+        { "symbol": "USDC", "asset": "0.0.429274", "decimals": 6, "native": false, "requiresAssociation": true, "extra": { "feePayer": "0.0.5001" } },
+        { "symbol": "HBAR", "asset": "0.0.0", "decimals": 8, "native": true, "requiresAssociation": false, "extra": { "feePayer": "0.0.5001" } }
+      ]
+    }
+  ]
+}
+```
+
+## GET /health
+
+State of the served network. `200` when healthy, `503` when degraded, so it works as an uptime check.
+
+```json
+{
+  "status": "ok",
+  "db": "ok",
+  "network": { "network": "testnet", "caip2": "hedera:testnet", "status": "ok", "feePayer": "0.0.5001", "blockNumber": "29188112", "balanceHbar": "512.3", "estimatedSettlesLeft": 51230 }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `ok` or `degraded` (mirror node unreachable, fee account not configured or under its floor) |
+| `balanceHbar` | The fee payer's HBAR, from the mirror node |
+| `estimatedSettlesLeft` | Balance divided by a typical settle fee (0.01 HBAR) — an estimate |
+
+## GET /api/logs
+
+Powers the [transaction log](/logs).
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `network` | `testnet` | `testnet` or `mainnet` |
+| `limit` | `50` | capped at 200 |
+| `before` | — | Opaque cursor; pass `nextBefore` from the previous page |
+| `address` | — | matches payer **or** merchant account |
+| `payer`, `payTo` | — | exact account match |
+
+Rows carry `tx_hash` (the Hedera transaction id) and `fee_tinybars` (the fee we paid, from the mirror record).
+
+## GET /discovery/resources
+
+The Bazaar catalog in the official `DiscoveryResourcesResponse` shape, read by `withBazaar(client).extensions.bazaar.listResources()`. Only endpoints whose live `402` we verified pay the listed account. See [the Bazaar](/docs/bazaar).
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `network` | — | CAIP-2, e.g. `{{caip2}}` |
+| `payTo` | — | one merchant's endpoints |
+| `type` | — | `http` |
+| `limit` | `20` | up to 100 |
+| `offset` | `0` | |
+
+## GET /discovery/search
+
+`?query=` text search over the same verified catalog. Returns the official `SearchDiscoveryResourcesResponse`.
+
+## POST /discovery/register
+
+A merchant declares its pay-to account (`0.0.x`) and endpoints; each is listed only if its live `402` pays that account on a network we serve. See [registering](/docs/bazaar#2-register-up-front-optional). Rate limited per IP.
+
+## GET /api/bazaar, GET /api/bazaar/:payTo
+
+Merchant cards, and one merchant with its verified endpoints. `:payTo` must be a `0.0.x` account id (`400` otherwise, `404` when it has no verified endpoints).
+
+## GET /api/registry
+
+Where the Bazaar is mirrored on Hedera: the [HCS-2](/docs/hcs-registry) topic on the served network, with HashScan and mirror-node links.
+
+## GET /api/stats
+
+Settlement totals per network. `?range=24h|7d|30d|all`.
+
+```json
+{
+  "network": "testnet",
+  "current": {
+    "settled": 412, "failed": 3, "onchainTxs": 414,
+    "volume": "4.12", "volumeHbar": "31.5", "feesSponsoredHbar": "0.412",
+    "uniquePayers": 37, "uniqueMerchants": 5, "avgSettleMs": 3840
+  },
+  "previous": { "...": "same shape" },
+  "lastSettledAt": "2026-12-04T09:12:44.120Z"
+}
+```
+
+USDC volume, HBAR volume and HBAR fees are kept apart: they are different assets, and no price feed is consulted.
+
+## Error codes
+
+Protocol verdicts come back with `200` and `isValid: false` / `success: false`:
+
+| Reason | Meaning |
+| --- | --- |
+| `unsupported_network` | Not a Hedera network we serve |
+| `unsupported_scheme` | Only `exact` is implemented |
+| `unsupported_asset` | Token not allowlisted on that network |
+| `amount_below_minimum` | Under 0.01 USDC / 0.01 HBAR |
+| `invalid_amount` | `amount` was not a positive integer string |
+| `max_transaction_fee_too_high` | The transaction lets the network charge us more than our cap |
+| `invalid_exact_hedera_payload_signature_invalid` | The payer's signature does not match its on-chain key |
+| `invalid_payment_requirements` | e.g. an alias or missing `payTo`, a bad asset |
+| `insufficient_funds` | Payer's balance too low (mirror preflight) |
+| `settlement_pending` | Submitted but unconfirmed; `transaction` is populated |
+
+Other `invalid_exact_hedera_*` codes come straight from `@x402/hedera` and name the rule that failed.
+
+Operational refusals use HTTP status codes and are worth retrying:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| `400` | `bad_request` | Malformed body |
+| `400` | `unsupported_network` | Not the network this deployment serves |
+| `429` | `rate_limited` | Over a per-IP, per-payer or per-merchant limit. `Retry-After` is set. |
+| `503` | `signer_balance_low` | Our HBAR is below the operating floor. `Retry-After: 300`. |
+| `503` | `signer_unavailable` | Fee account or mirror node unavailable. `Retry-After: 30`. |
+
+Nothing is ever submitted on a `429` or `503`.

@@ -1,0 +1,45 @@
+x402 turns HTTP's long-reserved `402 Payment Required` status into a working payment protocol. A server names a price, a client pays it, and the request goes through — no account, no API key, no checkout page.
+
+## The handshake
+
+1. The client calls your endpoint without paying.
+2. Your server answers `402` with a `PAYMENT-REQUIRED` header: the scheme (`exact`), the network (`hedera:testnet`), the asset, the amount, your `payTo` account, and — on Hedera — the facilitator's `feePayer`.
+3. The client builds and signs a payment and retries the request with a `PAYMENT-SIGNATURE` header.
+4. Your server asks the facilitator to verify it, runs your handler, then asks the facilitator to settle it.
+5. The response goes back with a `PAYMENT-RESPONSE` header carrying the Hedera transaction id.
+
+From the client's side it is one `fetch` that happens to cost money. `@x402/fetch` does steps 3–5 for it.
+
+## The four parties
+
+| Party | Who | Does |
+| --- | --- | --- |
+| Payer | A wallet, a script, an agent | Signs the payment |
+| Resource server | Your API, with x402 middleware | Names the price, gates the handler |
+| Facilitator | This service | Verifies and settles, pays the network fee |
+| Ledger | Hedera | Moves the money |
+
+You can run without a facilitator, but then your server needs a funded Hedera account and the verification code. The facilitator is that part, run for you.
+
+## What "fee-free" means on Hedera
+
+Every Hedera transaction has a **payer**: the account named in its transaction id, which is charged the network fee in HBAR. That is a property of the transaction, not of who moves money in it.
+
+The x402 Hedera scheme uses exactly that. The payer builds a `TransferTransaction` whose transaction id is generated from **our** account, adds the transfers (−amount from them, +amount to you), and signs it. We co-sign as the fee payer and submit. The network charges the fee to us.
+
+So a USDC payer needs no HBAR at all, ever. And the proof is plain arithmetic: after a USDC payment, the payer's HBAR balance has not moved by a single tinybar. `pnpm smoke` and the [test page](/test) both show exactly that.
+
+## What the signature can and cannot do
+
+The payer signs the whole transaction body. That fixes the transfers, the amount, the recipient, the fee payer, a start time and a validity window (at most 180 seconds). So:
+
+- We **cannot** change the amount, the recipient, or the token. Any edit invalidates the payer's signature.
+- We **cannot** submit it twice. Hedera rejects a duplicate transaction id.
+- We **cannot** submit it after it expires.
+- We **can** decline to submit it. That is the only decision we hold.
+
+## Next
+
+- [Charge for an endpoint](/docs/quickstart-merchant)
+- [Pay for an endpoint](/docs/quickstart-agent)
+- [How it works](/docs/how-it-works), for the full verification sequence

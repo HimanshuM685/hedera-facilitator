@@ -1,0 +1,77 @@
+The same code that serves this site, run with your own fee account.
+
+## What you need
+
+- Node 22+ and pnpm.
+- A Hedera account on the network you serve, funded with HBAR for fees. On testnet, create one at [portal.hedera.com](https://portal.hedera.com). **Its key signs transactions — treat it as a hot wallet.** It cannot move customer funds.
+- Optional: a Postgres URL (Neon or any) for the public log and the Bazaar. Without it payments still settle; the log and Bazaar stay empty.
+- Optional: a WalletConnect project id (free at [cloud.reown.com](https://cloud.reown.com)) for the `/test` page.
+
+## Setup
+
+<NetCode lang="bash">
+{`git clone <this repo> && cd hedera-facilitator
+pnpm install
+cp .env.example .env    # set HEDERA_ACCOUNT_ID and HEDERA_PRIVATE_KEY
+pnpm verify-assets      # checks the token list against the mirror node
+pnpm test               # guard logic, no network needed
+pnpm dev                # http://localhost:3000`}
+</NetCode>
+
+## Environment
+
+| Variable | | Notes |
+| --- | --- | --- |
+| `HEDERA_ACCOUNT_ID` | **required** | `0.0.x`, the fee payer. |
+| `HEDERA_PRIVATE_KEY` | **required** | Hex (read as ECDSA) or DER (any type). Never logged, never returned. |
+| `HEDERA_NETWORK` | `testnet` | `testnet` or `mainnet`. One account serves one network — Hedera accounts are per network. `mainnet` is the switch to real money. |
+| `DATABASE_URL` | optional | Postgres for the log and the Bazaar; tables are created on first use. |
+| `HCS_TOPIC_ID` | optional | HCS-2 registry topic, from `pnpm hcs:init`. |
+| `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. |
+| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | optional | Enables HashPack on `/test`. |
+
+That is all. Guard thresholds (dust floors, fee cap, rate limits, balance floor) are the `LIMITS` constant in `lib/guards.ts` — edit it there. To serve both networks, run two deployments.
+
+## Checking it works
+
+<NetCode lang="bash">
+{`curl -s localhost:3000/health | jq     # fee account funded, mirror reachable
+curl -s localhost:3000/supported | jq  # served network, extra.feePayer
+pnpm smoke                             # a real testnet payment, end to end`}
+</NetCode>
+
+`pnpm smoke` needs `SMOKE_PAYER_ACCOUNT_ID`, `SMOKE_PAYER_PRIVATE_KEY` and `SMOKE_PAY_TO` (a different account, associated with USDC). It pays with the same `@x402/hedera` client an agent uses, then asserts the payer's USDC fell by exactly the amount, the merchant's rose by exactly the amount, **the payer's HBAR did not move**, and the fee account's did. `--asset=hbar` runs the HBAR variant, where the payer's HBAR must fall by exactly the amount and not one tinybar more.
+
+## Publishing the registry
+
+<NetCode lang="bash">
+{`pnpm hcs:init   # creates the HCS-2 topic on HEDERA_NETWORK, registers the facilitator`}
+</NetCode>
+
+Add the printed `HCS_TOPIC_ID` line to your environment. See [HCS-2 registry](/docs/hcs-registry).
+
+## Changing the allowlist
+
+`lib/networks.ts` is the only place token ids live. Add an asset there and run `pnpm verify-assets`; it must be a fungible HTS token with no custom fees.
+
+## Deploying
+
+### A long-lived process — Railway, Fly, a VM
+
+`pnpm build && pnpm start`, behind a proxy that sets a trusted client-IP header (`x-real-ip`, `cf-connecting-ip` or `x-vercel-forwarded-for`).
+
+### Vercel and other serverless platforms
+
+Works as-is (`vercel.json` is included). Concurrent instances keep their own rate-limit counters, so limits are looser than configured. The `NEXT_PUBLIC_*` variables are inlined at build time.
+
+## Security notes
+
+- The fee account's key only pays fees. It cannot move customer funds: the payer signs the transfer, and any change to it invalidates their signature.
+- Keep only the HBAR you are willing to spend on fees in it.
+- Error text is redacted (URLs, hex and base64 blobs) before it is stored or returned.
+- Keep the allowlist tight. An open-asset fee payer is a fee faucet — that is the actual attack here, not theft.
+- The Bazaar only calls private or localhost URLs under `next dev`; a production build refuses them.
+
+## Running without the website
+
+Delete `app/page.tsx`, `app/docs`, `app/logs`, `app/test`, `app/bazaar`, `components/`, `content/`, `mdx-components.tsx` and `lib/docs-nav.ts`, and reduce `app/layout.tsx` to a bare document. Nothing in `lib/` depends on the website.

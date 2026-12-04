@@ -1,0 +1,52 @@
+Two assets per network, both allowlisted: Circle's USDC and native HBAR.
+
+## The list
+
+| Asset | Network | `asset` | Decimals | Association |
+| --- | --- | --- | --- | --- |
+| USDC | Testnet | `0.0.429274` | 6 | required |
+| USDC | Mainnet | `0.0.456858` | 6 | required |
+| HBAR | both | `0.0.0` | 8 (tinybars) | not needed |
+
+On the selected network (<NetVal k="networkName" mono={false} />), USDC is <NetVal k="usdc" />. The same list, live, is served at [/assets](/assets).
+
+## Amounts
+
+`amount` is always an integer string in the asset's smallest unit:
+
+- USDC: `10000` = 0.01 USDC.
+- HBAR: `1000000` tinybars = 0.01 HBAR. 1 HBAR = 100,000,000 tinybars.
+
+`price: "$0.01"` resolves to USDC through `@x402/hedera`'s `DEFAULT_ASSETS`. HBAR has no `$` shorthand — its price moves — so give it as `{ asset: "0.0.0", amount }`.
+
+## No `extra` to copy
+
+Unlike EVM payments, there is no signing domain to get right. The only `extra` field is `feePayer`, and your resource server fills it from our `/supported` automatically.
+
+## Token association
+
+Hedera accounts must be associated with an HTS token before they can hold it. For a USDC payment both the payer and `payTo` need it; otherwise the payment is rejected at `/verify` with a preflight failure, before anything is submitted.
+
+<NetCode filename="associate.ts">
+{`import { AccountId, Client, PrivateKey, TokenAssociateTransaction, TokenId } from "@x402/hedera";
+
+const client = Client.forTestnet().setOperator(AccountId.fromString(accountId), privateKey);
+await new TokenAssociateTransaction()
+  .setAccountId(AccountId.fromString(accountId))
+  .setTokenIds([TokenId.fromString("{{usdc}}")])
+  .execute(client)
+  .then((r) => r.getReceipt(client));`}
+</NetCode>
+
+Or give the account automatic association slots (`maxAutomaticTokenAssociations`) so it accepts new tokens on first receipt.
+
+## What we do not serve
+
+- **Other HTS tokens.** Not auto-detected. A fee payer that co-signs any token it is handed pays fees for spam.
+- **Tokens with custom fees.** A custom fee moves more than `amount`, which the `exact` scheme forbids; `pnpm verify-assets` checks USDC has none.
+- **NFTs.** Not fungible; not an `exact` payment.
+- **`transferExecutor` payments** (contract-held funds): not enabled.
+
+## Adding an asset
+
+Add it to `lib/networks.ts` and run `pnpm verify-assets`. That reads the token from the mirror node and fails unless it is `FUNGIBLE_COMMON`, the decimals match, it has no custom fees, and it is neither paused nor deleted.

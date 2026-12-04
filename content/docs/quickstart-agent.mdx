@@ -1,0 +1,79 @@
+An agent, script or backend that pays for x402 endpoints on Hedera. It signs; it never submits a transaction and never pays a network fee.
+
+## 1. Install
+
+<NetCode lang="bash">
+{`npm install @x402/fetch @x402/hedera`}
+</NetCode>
+
+## 2. Wrap fetch
+
+<NetCode filename="agent.ts">
+{`import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+
+const signer = createClientHederaSigner(
+  process.env.AGENT_ACCOUNT_ID!,                              // 0.0.x
+  PrivateKey.fromStringECDSA(process.env.AGENT_PRIVATE_KEY!), // or fromStringED25519 / fromStringDer
+  { network: "{{caip2}}" },
+);
+
+const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "{{caip2}}", client: new ExactHederaScheme(signer) }],
+  spendControls: {
+    allowedAssets: [
+      { network: "{{caip2}}", asset: "{{usdc}}", maxAmountPerPayment: "50000" }, // 0.05 USDC
+      { network: "{{caip2}}", asset: "0.0.0", maxAmountPerPayment: "10000000" }, // 0.1 HBAR
+    ],
+  },
+});
+
+const response = await fetchWithPayment("https://api.example.com/api/report");
+console.log(response.status, await response.json());`}
+</NetCode>
+
+Import `PrivateKey` from `@x402/hedera`, not from `@hiero-ledger/sdk` directly. The package re-exports the SDK so one instance is shared; two copies break its internal type checks.
+
+### Why `allowedAssets` matters
+
+USDC is in the client's default asset table, so it is payable without an entry — but under a built-in **$1 default cap** per payment. HBAR is not a default asset, so without an entry the client refuses HBAR quotes outright. Listing both sets your own caps. Keep a cap: an agent with an unbounded signer and a tool that fetches arbitrary URLs is a bad combination.
+
+### Finding endpoints to call
+
+The [Bazaar](/docs/bazaar) lists verified endpoints with their prices and input shapes, through the standard discovery client.
+
+## 3. Fund the agent — with the asset only
+
+| To pay in | The agent account needs | HBAR needed |
+| --- | --- | --- |
+| USDC | USDC, and to be associated with <NetVal k="usdc" /> | none |
+| HBAR | the HBAR it spends | exactly the payments, nothing for fees |
+
+<OnlyOn network="testnet">
+Testnet: create an account at [portal.hedera.com](https://portal.hedera.com), associate it with USDC (see [testnet setup](/docs/quickstart-testnet)), then mint test USDC at [faucet.circle.com](https://faucet.circle.com) choosing *Hedera Testnet*.
+</OnlyOn>
+
+## What the agent actually signs
+
+A `TransferTransaction` with:
+
+- a transaction id generated from **our** fee payer account (from the `402`'s `extra.feePayer`), so the fee is charged to us;
+- two transfers of the asset: `−amount` from the agent, `+amount` to `payTo`;
+- a validity window of at most 180 seconds.
+
+Nothing else. The facilitator rejects any transaction with extra transfers, a different fee payer, or any amount that does not credit `payTo` exactly. See [how it works](/docs/how-it-works).
+
+## Paying by hand
+
+Without the middleware, the same thing is `x402Client` plus a direct `POST /verify` and `POST /settle` — what `pnpm smoke` in this repository does. The [test page](/test) does it from a browser wallet.
+
+## When it does not work
+
+| You see | Meaning |
+| --- | --- |
+| `rejected by spendControls` | Amount above your cap, or an asset not in `allowedAssets` |
+| `TOKEN_NOT_ASSOCIATED_TO_ACCOUNT` / preflight failure | The agent or `payTo` is not associated with the token |
+| `invalid_exact_hedera_payload_signature_invalid` | The key does not match the account's on-chain key (ECDSA vs ED25519 mix-up is common) |
+| `insufficient_funds` | Not enough of the asset |
+| `429 rate_limited` | Back off for `Retry-After` seconds |
