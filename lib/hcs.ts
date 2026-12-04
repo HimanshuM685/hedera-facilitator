@@ -22,6 +22,7 @@
 import { TopicMessageSubmitTransaction, TopicId } from "@hiero-ledger/sdk";
 import { clientFor } from "./chain";
 import { db } from "./db";
+import { hit } from "./guards";
 import { networkByCaip2, NETWORKS, servedNetwork, type NetworkKey } from "./networks";
 
 /** HCS-2 operation enum, used in the transaction memo `hcs-2:op:<op>:<registryType>`. */
@@ -38,9 +39,27 @@ export function registryTopic(net: NetworkKey): string | undefined {
   return value && /^0\.0\.\d+$/.test(value) ? value : undefined;
 }
 
-/** Public origin of this facilitator, for the pointer in each entry's metadata. */
-export const publicOrigin = () =>
-  (process.env.NEXT_PUBLIC_FACILITATOR_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
+/**
+ * Public origin of this facilitator, for the pointer in each entry's metadata.
+ * Throws when unset: HCS messages are permanent, and a localhost fallback would
+ * publish a dead pointer nobody can ever correct.
+ */
+export function publicOrigin(): string {
+  const value = process.env.NEXT_PUBLIC_FACILITATOR_URL?.trim().replace(/\/+$/, "");
+  if (!value) throw new Error("NEXT_PUBLIC_FACILITATOR_URL is not set; refusing to publish registry entries");
+  return value;
+}
+
+/**
+ * Most registry messages per minute, across all endpoints. Status changes can
+ * be provoked by strangers (registration is unauthenticated), and each message
+ * is paid by the fee account. Over budget, the sync is skipped; syncRegistry is
+ * a reconciliation, so the next check of that endpoint catches it up.
+ */
+export const HCS_MESSAGES_PER_MINUTE = 30;
+
+/** hcs_seq while a `register` is in flight, so a concurrent sync does not submit a second one. */
+const CLAIMED = "-1";
 
 /** Builds the `register` message for one endpoint. Pure, so it is tested directly. */
 export function registerMessage(args: {
@@ -112,16 +131,42 @@ export async function syncRegistry(endpointId: string): Promise<void> {
     const topic = registryTopic(net);
     if (!topic) return;
 
+    // Each branch claims the row with a conditional update before submitting,
+    // so of two concurrent syncs only one sends the (paid, permanent) message.
+    // ponytail: a crash between claim and submit leaves hcs_seq = -1 (a register
+    // is never sent for that row). Sweep stale -1 rows if that ever shows up.
     if (row.status === "verified" && row.hcs_seq === null) {
-      const seq = await submit(
-        net,
-        topic,
-        registerMessage({ topic, origin: publicOrigin(), payTo: row.pay_to, method: row.method, url: row.resource_url }),
+      const origin = publicOrigin();
+      if (hit("hcs-messages", HCS_MESSAGES_PER_MINUTE) !== null) return;
+      const claimed = await db().query(
+        `update bazaar_endpoints set hcs_seq = $2 where id = $1 and hcs_seq is null and status = 'verified' returning id`,
+        [row.id, CLAIMED],
       );
-      await db().query(`update bazaar_endpoints set hcs_seq = $2 where id = $1`, [row.id, seq]);
-    } else if (row.status !== "verified" && row.hcs_seq !== null) {
-      await submit(net, topic, deleteMessage(row.hcs_seq, `${row.status}: ${row.status_detail ?? ""}`));
-      await db().query(`update bazaar_endpoints set hcs_seq = null where id = $1`, [row.id]);
+      if (claimed.length === 0) return;
+      try {
+        const seq = await submit(
+          net,
+          topic,
+          registerMessage({ topic, origin, payTo: row.pay_to, method: row.method, url: row.resource_url }),
+        );
+        await db().query(`update bazaar_endpoints set hcs_seq = $2 where id = $1`, [row.id, seq]);
+      } catch (error) {
+        await db().query(`update bazaar_endpoints set hcs_seq = null where id = $1 and hcs_seq = $2`, [row.id, CLAIMED]);
+        throw error;
+      }
+    } else if (row.status !== "verified" && row.hcs_seq !== null && row.hcs_seq !== CLAIMED) {
+      if (hit("hcs-messages", HCS_MESSAGES_PER_MINUTE) !== null) return;
+      const claimed = await db().query(
+        `update bazaar_endpoints set hcs_seq = null where id = $1 and hcs_seq = $2 and status <> 'verified' returning id`,
+        [row.id, row.hcs_seq],
+      );
+      if (claimed.length === 0) return;
+      try {
+        await submit(net, topic, deleteMessage(row.hcs_seq, `${row.status}: ${row.status_detail ?? ""}`));
+      } catch (error) {
+        await db().query(`update bazaar_endpoints set hcs_seq = $2 where id = $1 and hcs_seq is null`, [row.id, row.hcs_seq]);
+        throw error;
+      }
     }
   } catch (error) {
     console.error("[hcs] registry sync failed:", (error as Error).message);

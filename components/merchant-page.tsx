@@ -68,6 +68,8 @@ function price(a: Accept): string {
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 2);
+/** A JS string literal for untrusted text: JSON.stringify escapes quotes, backslashes and newlines. */
+const lit = (v: unknown) => JSON.stringify(String(v));
 
 function Block({ label, code }: { label: string; code: string }) {
   return (
@@ -88,8 +90,8 @@ export function agentSnippet(e: Endpoint): string {
   const input = e.extensions?.bazaar?.info?.input;
   const query = input?.queryParams && typeof input.queryParams === "object" ? (input.queryParams as Record<string, unknown>) : null;
   const target = query
-    ? `\`${e.resource}?\${new URLSearchParams(${json(Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v)])))})}\``
-    : `"${e.resource}"`;
+    ? `${lit(`${e.resource}?`)} + new URLSearchParams(${json(Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v)])))})`
+    : lit(e.resource);
   const body = input?.body;
   // Encode the example body the way the endpoint declared it takes it.
   const encoded =
@@ -103,8 +105,13 @@ export function agentSnippet(e: Endpoint): string {
   const init =
     e.method === "GET"
       ? ""
-      : `, {\n  method: "${e.method}",\n${contentType ? `  headers: { "content-type": "${contentType}" },\n` : ""}  body: ${encoded},\n}`;
-  const network = a?.network ?? NETWORKS.testnet.caip2;
+      : `, {\n  method: ${lit(e.method)},\n${contentType ? `  headers: { "content-type": "${contentType}" },\n` : ""}  body: ${encoded},\n}`;
+  // Every value below comes from a merchant's 402 and lands in code the reader
+  // runs with their private key loaded, so each is a JSON string literal, never
+  // raw text inside quotes.
+  const network = lit(a?.network ?? NETWORKS.testnet.caip2);
+  const asset = lit(a?.asset ?? NETWORKS.testnet.assets[0]!.id);
+  const amount = lit(a?.amount ?? "10000");
   return `import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
@@ -112,13 +119,13 @@ import { ExactHederaScheme } from "@x402/hedera/exact/client";
 const signer = createClientHederaSigner(
   process.env.AGENT_ACCOUNT_ID!, // 0.0.x — must be associated with the token being paid
   PrivateKey.fromStringECDSA(process.env.AGENT_PRIVATE_KEY!),
-  { network: "${network}" },
+  { network: ${network} },
 );
 
 const fetchWithPayment = wrapFetchWithPaymentFromConfig(fetch, {
-  schemes: [{ network: "${network}", client: new ExactHederaScheme(signer) }],
+  schemes: [{ network: ${network}, client: new ExactHederaScheme(signer) }],
   spendControls: {
-    allowedAssets: [{ network: "${network}", asset: "${a?.asset ?? NETWORKS.testnet.assets[0]!.id}", maxAmountPerPayment: "${a?.amount ?? "10000"}" }],
+    allowedAssets: [{ network: ${network}, asset: ${asset}, maxAmountPerPayment: ${amount} }],
   },
 });
 

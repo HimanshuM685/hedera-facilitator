@@ -9,7 +9,7 @@ import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { networkKeyForCaip2 } from "./facilitator";
 import { clientIp, type PreflightResult } from "./guards";
 import { decodePayment, transactionOf, type DecodedPayment } from "./hedera-tx";
-import { isEntityId, NETWORKS, servedNetwork, type NetworkKey } from "./networks";
+import { isEntityId, NETWORKS, servedNetworks, type NetworkKey } from "./networks";
 
 type Parsed =
   | {
@@ -70,10 +70,15 @@ export async function parseFacilitatorRequest(request: NextRequest): Promise<Par
       return { error: badRequest(`\`paymentRequirements.${field}\` must be a non-empty string.`) };
     }
   }
+  // Used as a rate-limit key and written to the public log, so it is bounded
+  // here. aliasPolicy "reject" means a pay-to must be a 0.0.x account anyway.
+  if (!isEntityId(requirements.payTo)) {
+    return { error: badRequest("`paymentRequirements.payTo` must be a Hedera account id like 0.0.1234.") };
+  }
 
   const net = networkKeyForCaip2(requirements.network);
   if (!net) {
-    const served = NETWORKS[servedNetwork()].caip2;
+    const served = servedNetworks().map((k) => NETWORKS[k].caip2).join(", ") || "no network (not configured)";
     return {
       error: NextResponse.json(
         {

@@ -83,7 +83,6 @@ To be listed before your first sale, or to list several endpoints at once, have 
   -H 'content-type: application/json' \\
   -d '{
     "payTo": "0.0.YourAccount",
-    "name": "Acme",
     "website": "https://acme.example",
     "endpoints": [
       "https://acme.example/x402/report",
@@ -96,7 +95,7 @@ We call each endpoint immediately and tell you which ones made it:
 
 ```json
 {
-  "merchant": { "payTo": "0.0.1234", "name": "Acme", "website": "https://acme.example" },
+  "merchant": { "payTo": "0.0.1234", "name": null, "website": "https://acme.example" },
   "endpoints": [
     { "url": "https://acme.example/x402/report", "method": "GET", "status": "verified", "detail": "live 402 pays the claimed account" },
     { "url": "https://acme.example/x402/top-up", "method": "POST", "status": "mismatch", "detail": "402 pays a different account than the one claimed" }
@@ -110,9 +109,9 @@ Call it again any time, say on deploy, to re-check everything. Rules:
 
 - Endpoints must be public `https://` URLs, `GET` or `POST`, up to 25 per call. A route template (`/items/{id}`) is refused: we have to call a concrete URL to see its 402.
 - `status` is `verified` (listed), `mismatch` (its 402 pays another account or another network, or another pay-to is already verified for that exact URL and method) or `unreachable` (no answer, not a `402`, or no valid `PAYMENT-REQUIRED` header).
-- `name` and `website` are optional. Without them we use your `serviceName` and the endpoint's origin.
+- Your listing's name is the `serviceName` in your own `402`; a `name` in the body is ignored. `website` is optional and must be the origin of one of the endpoints that verified in the same call (anything else is ignored). Without it we use the endpoint's origin. The rest of the listing (description, tags, icon, input schema) also comes only from your `402`, never from a payment payload.
 
-**Nothing is written before your 402 proves it.** This endpoint is unauthenticated — anyone can POST to it, and there is no way for us to establish that a caller controls the account it claims. So the endpoint itself is the proof: a registration that does not verify creates no listing, changes no listing, and leaves your `name` and `website` untouched. The same rule protects you in the other direction — a stranger cannot register your URL under their own account and take your listing, because yours is already verified.
+**Nothing is written before your 402 proves it.** This endpoint is unauthenticated — anyone can POST to it, and there is no way for us to establish that a caller controls the account it claims. So the endpoint itself is the proof: a registration that does not verify creates no listing and changes no listing. A verifying endpoint proves only that its `402` pays the account, not who is calling, so a registration can never set free-form text on your card, and a failure a stranger can provoke (a `429`, a `403`, a DNS hiccup) never delists you. The same rule protects you in the other direction — a stranger cannot register your URL under their own account and take your listing: a listing moves to a new account only when the endpoint's own `402` pays that account.
 
 ## 3. Discover a merchant's endpoints
 

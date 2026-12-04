@@ -112,8 +112,9 @@ export type PreflightInput = {
   payTo: string;
   payer?: string;
   /**
-   * From the decoded payer-built transaction (lib/hedera-tx.ts), when it parsed.
-   * Undefined fields are left to @x402/hedera, which rejects a malformed payload.
+   * From the decoded payer-built transaction (lib/hedera-tx.ts). Required: a
+   * payload we cannot decode would skip the fee cap and the per-payer limit,
+   * so it is refused here rather than handed to @x402/hedera.
    */
   tx?: { feePayer: string; maxFeeTinybars: bigint };
 };
@@ -181,9 +182,18 @@ export async function preflight(input: PreflightInput): Promise<PreflightResult>
     };
   }
 
-  // Only checked when the payer named us as fee payer: a transaction naming
-  // someone else is rejected by the library anyway, and costs us nothing.
-  if (input.tx && input.tx.maxFeeTinybars > LIMITS.maxTxFeeTinybars) {
+  // Fail closed: an oversized or undecodable transaction, or one debiting more
+  // than one account, would otherwise slip past the fee cap and the per-payer
+  // limit below, which both read from the decoded body.
+  if (!input.tx || !input.payer) {
+    return {
+      kind: "reject",
+      reason: "invalid_payload",
+      message: "payload.transaction must be a TransferTransaction (at most 16KB base64) debiting exactly one 0.0.x account.",
+    };
+  }
+
+  if (input.tx.maxFeeTinybars > LIMITS.maxTxFeeTinybars) {
     return {
       kind: "reject",
       reason: "max_transaction_fee_too_high",
@@ -193,11 +203,14 @@ export async function preflight(input: PreflightInput): Promise<PreflightResult>
     };
   }
 
+  // Narrowest buckets first, global last: `??` stops at the first refusal, so a
+  // request one IP or payer is not allowed never counts toward the shared budget.
+  // Otherwise one IP could spend the global limit and lock everyone else out.
   const limited =
-    hit(`global`, LIMITS.rateLimit.global) ??
     hit(`ip:${input.ip}`, LIMITS.rateLimit.ip) ??
+    hit(`payer:${input.payer}`, LIMITS.rateLimit.payer) ??
     hit(`payto:${input.payTo}`, LIMITS.rateLimit.payTo) ??
-    (input.payer ? hit(`payer:${input.payer}`, LIMITS.rateLimit.payer) : null);
+    hit(`global`, LIMITS.rateLimit.global);
 
   if (limited !== null) {
     return {
@@ -218,7 +231,7 @@ export async function preflight(input: PreflightInput): Promise<PreflightResult>
   // fee-paying account holds.
   let balance: bigint;
   try {
-    balance = await hbarBalance(input.net, facilitatorOperator().accountId);
+    balance = await hbarBalance(input.net, facilitatorOperator(input.net).accountId);
   } catch (error) {
     console.error(`[preflight] fee payer balance unreadable on ${input.net}:`, (error as Error).message);
     return {

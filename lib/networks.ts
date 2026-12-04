@@ -1,7 +1,7 @@
 /**
  * Single source of truth for Hedera networks and the assets this facilitator
  * will pay fees for. Everything else — the Hiero clients, guards, docs
- * components, the DB table names, the /assets endpoint — reads from here.
+ * components, the /assets endpoint — reads from here. DB table names live in lib/db.ts.
  *
  * Two assets are served: Circle's USDC (an HTS fungible token) and native HBAR.
  * Either way the facilitator is the transaction's fee payer: the payer signs a
@@ -53,8 +53,6 @@ export type NetworkDef = {
   mirror: string;
   explorer: string;
   faucet: string | null;
-  /** Neon table for this network's payment log. A literal — never request input. */
-  table: "payments_testnet" | "payments_mainnet";
   assets: AssetDef[];
 };
 
@@ -76,7 +74,6 @@ export const NETWORKS: Record<NetworkKey, NetworkDef> = {
     mirror: HEDERA_TESTNET_MIRROR_NODE_URL,
     explorer: "https://hashscan.io/testnet",
     faucet: "https://portal.hedera.com",
-    table: "payments_testnet",
     // Index 0 is what `price: "$0.01"` resolves to in @x402/hedera's DEFAULT_ASSETS.
     assets: [usdc(HEDERA_TESTNET_USDC), HBAR],
   },
@@ -87,7 +84,6 @@ export const NETWORKS: Record<NetworkKey, NetworkDef> = {
     mirror: HEDERA_MAINNET_MIRROR_NODE_URL,
     explorer: "https://hashscan.io/mainnet",
     faucet: null,
-    table: "payments_mainnet",
     assets: [usdc(HEDERA_MAINNET_USDC), HBAR],
   },
 };
@@ -100,20 +96,19 @@ export const ENTITY_ID = /^0\.0\.\d{1,19}$/;
 export const isEntityId = (value: unknown): value is string => typeof value === "string" && ENTITY_ID.test(value);
 
 /**
- * The one network this deployment serves, from HEDERA_NETWORK (default
- * testnet). Hedera accounts exist per network, so one fee-payer account means
- * one network; `mainnet` is the deliberate switch to real money. Server-only:
- * the browser never sees this variable.
+ * The networks this facilitator serves: each one whose fee-payer account is
+ * configured (HEDERA_TESTNET_ACCOUNT_ID / HEDERA_MAINNET_ACCOUNT_ID). Both is
+ * the normal case — one URL, the network chosen per payment. Server-only: the
+ * browser never sees these variables.
  */
-export function servedNetwork(): NetworkKey {
-  const value = process.env.HEDERA_NETWORK?.trim() || "testnet";
-  if (!isNetworkKey(value)) throw new Error(`HEDERA_NETWORK must be testnet or mainnet, got "${value}"`);
-  return value;
+export function servedNetworks(): NetworkKey[] {
+  return NETWORK_KEYS.filter((net) => Boolean(process.env[`HEDERA_${net.toUpperCase()}_ACCOUNT_ID`]?.trim()));
 }
 
 /** Narrows an untrusted string to a NetworkKey. */
 export function isNetworkKey(value: unknown): value is NetworkKey {
-  return typeof value === "string" && value in NETWORKS;
+  // hasOwn, not `in`: "constructor" and "toString" are `in` every object.
+  return typeof value === "string" && Object.hasOwn(NETWORKS, value);
 }
 
 /** Resolves a CAIP-2 identifier from the wire to a network, or undefined. */

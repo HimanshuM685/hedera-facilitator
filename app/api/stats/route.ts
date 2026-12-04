@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isStatsRange, statsFor, type StatsWindow } from "@/lib/db";
-import { formatHbar, formatUnits, NETWORK_KEYS, NETWORKS } from "@/lib/networks";
+import { formatHbar, formatUnits, isNetworkKey, NETWORK_KEYS, NETWORKS } from "@/lib/networks";
 
 export const dynamic = "force-dynamic";
 
@@ -22,16 +22,19 @@ const format = (w: StatsWindow) => ({
 });
 
 /**
- * GET /api/stats?range=24h|7d|30d|all — settlement totals per network.
+ * GET /api/stats?range=24h|7d|30d|all[&network=testnet|mainnet] — settlement
+ * totals per network. `network` narrows it to one table, which is all a page needs.
  * `previous` is the equal-length window before `current` (null for "all").
  */
 export async function GET(request: NextRequest) {
   const raw = request.nextUrl.searchParams.get("range") ?? "all";
   const range = isStatsRange(raw) ? raw : "all";
+  const only = request.nextUrl.searchParams.get("network");
+  const keys = isNetworkKey(only) ? [only] : NETWORK_KEYS;
 
   try {
     const networks = await Promise.all(
-      NETWORK_KEYS.map(async (key) => {
+      keys.map(async (key) => {
         const stats = await statsFor(key, range);
         return {
           network: key,

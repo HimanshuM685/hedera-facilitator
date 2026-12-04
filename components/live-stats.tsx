@@ -74,7 +74,7 @@ export function LiveStats() {
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await fetch(`/api/stats?range=${range}`, { cache: "no-store" });
+        const response = await fetch(`/api/stats?range=${range}&network=${key}`, { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
         const body = (await response.json()) as { networks: NetworkStat[] };
         if (!cancelled) {

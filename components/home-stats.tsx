@@ -25,7 +25,7 @@ export function HomeStats() {
     let cancelled = false;
     const load = async () => {
       try {
-        const response = await fetch("/api/stats?range=all", { cache: "no-store" });
+        const response = await fetch(`/api/stats?range=all&network=${key}`, { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
         const body = (await response.json()) as { networks: { network: string; current: Totals }[] };
         if (!cancelled) setTotals(body.networks.find((n) => n.network === key)?.current ?? null);

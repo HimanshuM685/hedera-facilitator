@@ -35,24 +35,31 @@ export function parsePrivateKey(raw: string): PrivateKey {
 }
 
 type Operator = { accountId: string; key: PrivateKey };
-let operator: Operator | undefined;
+const operators = new Map<NetworkKey, Operator>();
 
-/** The fee-paying account, on the network this deployment serves (HEDERA_NETWORK). */
-export function facilitatorOperator(): Operator {
-  if (!operator) {
-    const id = clean(process.env.HEDERA_ACCOUNT_ID);
+/**
+ * The fee-paying account on one network: HEDERA_<NET>_ACCOUNT_ID, signing with
+ * the shared HEDERA_PRIVATE_KEY (create both accounts with the same key).
+ * Hedera accounts exist per network, hence one id each.
+ */
+export function facilitatorOperator(net: NetworkKey): Operator {
+  let op = operators.get(net);
+  if (!op) {
+    const name = `HEDERA_${net.toUpperCase()}_ACCOUNT_ID`;
+    const id = clean(process.env[name]);
     const key = clean(process.env.HEDERA_PRIVATE_KEY);
-    if (!id) throw new Error("HEDERA_ACCOUNT_ID is not set");
+    if (!id) throw new Error(`${name} is not set, so ${net} is not served`);
     if (!key) throw new Error("HEDERA_PRIVATE_KEY is not set");
-    if (!/^0\.0\.\d+$/.test(id)) throw new Error("HEDERA_ACCOUNT_ID must look like 0.0.1234");
-    operator = { accountId: id, key: parsePrivateKey(key) };
+    if (!/^0\.0\.\d+$/.test(id)) throw new Error(`${name} must look like 0.0.1234`);
+    op = { accountId: id, key: parsePrivateKey(key) };
+    operators.set(net, op);
   }
-  return operator;
+  return op;
 }
 
 /** A fresh SDK client for one network, with our account as operator. Callers close it. */
 export function clientFor(net: NetworkKey): Client {
-  const op = facilitatorOperator();
+  const op = facilitatorOperator(net);
   const client = net === "mainnet" ? Client.forMainnet() : Client.forTestnet();
   return client.setOperator(AccountId.fromString(op.accountId), op.key);
 }
@@ -67,7 +74,7 @@ const signers = new Map<NetworkKey, FacilitatorHederaSigner>();
 export function facilitatorSignerFor(net: NetworkKey): FacilitatorHederaSigner {
   let signer = signers.get(net);
   if (!signer) {
-    const op = facilitatorOperator();
+    const op = facilitatorOperator(net);
     const mirror = { mirrorNodeUrl: NETWORKS[net].mirror };
     signer = {
       getAddresses: () => [op.accountId],

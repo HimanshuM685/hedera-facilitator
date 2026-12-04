@@ -1,15 +1,16 @@
 /**
- * Neon Postgres access for the payment log (public log only; settlement does not depend on it). One table per network, named in
- * lib/networks.ts. Raw SQL via the Neon HTTP driver — no ORM for four queries.
+ * Neon Postgres: the payment log, the Bazaar, and the ledger cache. Settlement
+ * never depends on it. Every table exists once per network — `payments_testnet`
+ * and `payments_mainnet`, and so on — so testnet and mainnet data never mix.
+ * Raw SQL via the Neon HTTP driver.
  *
  * Table names are interpolated as identifiers, which is only safe because they
- * come from the `NETWORKS` registry (a closed set of literals) and never from
- * request input. `tableFor` is the only place that mapping happens.
+ * come from `TABLES` (a closed set of literals) and never from request input.
  */
 
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { NETWORK_KEYS, NETWORKS, type NetworkKey } from "./networks";
-import { bazaarSchema, schemaFor } from "./schema";
+import { NETWORK_KEYS, type NetworkKey } from "./networks";
+import { bazaarSchemaFor, cacheSchemaFor, schemaFor } from "./schema";
 
 let cached: NeonQueryFunction<false, false> | undefined;
 
@@ -32,9 +33,15 @@ let schemaReady: Promise<void> | undefined;
 export function ensureSchema(): Promise<void> {
   schemaReady ??= (async () => {
     for (const net of NETWORK_KEYS) {
-      for (const statement of schemaFor(tableFor(net))) await db().query(statement);
+      const t = TABLES[net];
+      for (const statement of [
+        ...schemaFor(t.payments),
+        ...bazaarSchemaFor(t.endpoints, t.merchants),
+        ...cacheSchemaFor(t.cache),
+      ]) {
+        await db().query(statement);
+      }
     }
-    for (const statement of bazaarSchema) await db().query(statement);
   })().catch((error) => {
     schemaReady = undefined;
     throw error;
@@ -42,7 +49,23 @@ export function ensureSchema(): Promise<void> {
   return schemaReady;
 }
 
-export const tableFor = (net: NetworkKey): string => NETWORKS[net].table;
+/** Every table, per network. The only source of table names in SQL. */
+export const TABLES = {
+  testnet: {
+    payments: "payments_testnet",
+    endpoints: "bazaar_endpoints_testnet",
+    merchants: "bazaar_merchants_testnet",
+    cache: "cache_testnet",
+  },
+  mainnet: {
+    payments: "payments_mainnet",
+    endpoints: "bazaar_endpoints_mainnet",
+    merchants: "bazaar_merchants_mainnet",
+    cache: "cache_mainnet",
+  },
+} as const satisfies Record<NetworkKey, Record<string, string>>;
+
+export const tableFor = (net: NetworkKey): string => TABLES[net].payments;
 
 export type PaymentRow = {
   id: string;
@@ -156,17 +179,19 @@ export async function listPayments(query: LogQuery): Promise<PaymentRow[]> {
       clauses.push(`(created_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::bigint)`);
     }
   }
+  // Plain equality so the payer / pay_to indexes apply. Both columns hold 0.0.x
+  // ids, which have no case; the input is lowercased for anything else.
   if (query.address) {
-    params.push(query.address);
-    clauses.push(`(lower(payer) = lower($${params.length}) or lower(pay_to) = lower($${params.length}))`);
+    params.push(query.address.toLowerCase());
+    clauses.push(`(payer = $${params.length} or pay_to = $${params.length})`);
   }
   if (query.payer) {
-    params.push(query.payer);
-    clauses.push(`lower(payer) = lower($${params.length})`);
+    params.push(query.payer.toLowerCase());
+    clauses.push(`payer = $${params.length}`);
   }
   if (query.payTo) {
-    params.push(query.payTo);
-    clauses.push(`lower(pay_to) = lower($${params.length})`);
+    params.push(query.payTo.toLowerCase());
+    clauses.push(`pay_to = $${params.length}`);
   }
 
   params.push(Math.min(Math.max(query.limit, 1), 200));
@@ -188,7 +213,7 @@ export const STATS_RANGES = { "24h": "24 hours", "7d": "7 days", "30d": "30 days
 export type StatsRange = keyof typeof STATS_RANGES;
 
 export const isStatsRange = (value: unknown): value is StatsRange =>
-  typeof value === "string" && value in STATS_RANGES;
+  typeof value === "string" && Object.hasOwn(STATS_RANGES, value);
 
 /** Totals for one time window. */
 export type StatsWindow = {

@@ -43,20 +43,21 @@ export const schemaFor = (table: string): string[] => [
 ];
 
 /**
- * Bazaar catalog — network-independent, applied once.
+ * Bazaar catalog, one pair of tables per network — a testnet listing and a
+ * mainnet listing never share a row.
  *
  * A merchant is a pay-to account (0.0.x). Endpoints are listed only while `status` is
  * 'verified': we called the URL ourselves and its live 402 named that pay-to.
  */
-export const bazaarSchema: string[] = [
-  `create table if not exists bazaar_merchants (
+export const bazaarSchemaFor = (endpoints: string, merchants: string): string[] => [
+  `create table if not exists ${merchants} (
     pay_to      text primary key,
     name        text,
     website     text,
     created_at  timestamptz not null default now(),
     updated_at  timestamptz not null default now()
   )`,
-  `create table if not exists bazaar_endpoints (
+  `create table if not exists ${endpoints} (
     id                   bigserial primary key,
     resource_url         text        not null,
     method               text        not null default 'GET',
@@ -78,13 +79,26 @@ export const bazaarSchema: string[] = [
     settle_count         integer     not null default 0,
     settles_since_check  integer     not null default 0,
     source               text        not null check (source in ('settle', 'register')),
+    -- Sequence number of this endpoint's HCS-2 register message (lib/hcs.ts).
     hcs_seq              bigint,
     created_at           timestamptz not null default now(),
     updated_at           timestamptz not null default now()
   )`,
-  `create unique index if not exists bazaar_endpoints_url_method_idx on bazaar_endpoints (resource_url, method)`,
-  `create index if not exists bazaar_endpoints_payto_status_idx on bazaar_endpoints (pay_to, status)`,
-  // Sequence number of this endpoint's HCS-2 `register` message on the
-  // network's registry topic (lib/hcs.ts). Null while unpublished.
-  `alter table bazaar_endpoints add column if not exists hcs_seq bigint`,
+  `create unique index if not exists ${endpoints}_url_method_idx on ${endpoints} (resource_url, method)`,
+  `create index if not exists ${endpoints}_payto_status_idx on ${endpoints} (pay_to, status)`,
+];
+
+/**
+ * Ledger data cached per network, so page views read Postgres instead of the
+ * mirror node. `expires_at` null = immutable (a transaction record never
+ * changes); otherwise a short TTL (balances, latest block). Also holds the
+ * HCS-2 registry topic id (`hcs_topic`).
+ */
+export const cacheSchemaFor = (cache: string): string[] => [
+  `create table if not exists ${cache} (
+    key         text primary key,
+    value       jsonb       not null,
+    expires_at  timestamptz,
+    updated_at  timestamptz not null default now()
+  )`,
 ];

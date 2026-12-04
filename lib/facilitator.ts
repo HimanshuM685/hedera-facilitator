@@ -1,9 +1,9 @@
 /**
- * The x402Facilitator for the network this deployment serves.
+ * One x402Facilitator per served network.
  *
- * Hedera accounts exist per network, so one fee-paying account means one
- * network: HEDERA_NETWORK picks it. Requests for the other network are
- * refused before they get here (lib/facilitator-http.ts).
+ * Hedera accounts exist per network, so each network has its own fee payer
+ * (HEDERA_<NET>_ACCOUNT_ID) and its own instance. Requests are dispatched on
+ * the payment's `network`; both are served from one URL.
  *
  * All verification and settlement logic lives in @x402/hedera — transaction
  * inspection, the exact-credit and fee-payer rules, payer signature checks
@@ -21,11 +21,11 @@ import type {
   VerifyResponse,
 } from "@x402/core/types";
 import { ExactHederaScheme } from "@x402/hedera/exact/facilitator";
-import { recordSettle } from "./bazaar";
+import { background, recordSettle } from "./bazaar";
 import { chargedFee, facilitatorSignerFor } from "./chain";
 import { logPayment } from "./db";
 import { decodePayment, transactionOf } from "./hedera-tx";
-import { findAsset, NETWORKS, networkByCaip2, servedNetwork, type NetworkKey } from "./networks";
+import { findAsset, NETWORKS, networkByCaip2, servedNetworks, type NetworkKey } from "./networks";
 import { safeErrorMessage } from "./redact";
 
 /** Shared fields pulled out of a payload for the log, minus anything replayable. */
@@ -37,7 +37,8 @@ function describe(payload: PaymentPayload, requirements: PaymentRequirements, ne
     asset_symbol: findAsset(net, requirements.asset)?.symbol ?? null,
     pay_to: requirements.payTo,
     amount: requirements.amount,
-    resource: payload.resource?.url ?? null,
+    // Caller-chosen text on a public log: capped.
+    resource: payload.resource?.url?.slice(0, 2048) ?? null,
   };
 }
 
@@ -66,24 +67,29 @@ function build(net: NetworkKey): x402Facilitator {
       started.set(ctx.paymentPayload, Date.now());
     })
     .onAfterSettle(async ({ paymentPayload, requirements, result }) => {
-      // Measured before the record lookup below, so it is the settle itself.
+      // Measured here, so it is the settle itself.
       const latency = elapsed(paymentPayload);
-      const fee = result.transaction ? await chargedFee(net, result.transaction) : null;
-      await logPayment(net, {
-        kind: "settle",
-        ok: result.success,
-        error_reason: result.errorReason ?? null,
-        payer: result.payer ?? decodePayment(transactionOf(paymentPayload))?.payer ?? null,
-        tx_hash: result.transaction || null,
-        latency_ms: latency,
-        fee_tinybars: fee?.toString() ?? null,
-        ...describe(paymentPayload, requirements, net),
+      // x402Facilitator.settle awaits this hook before returning, so the mirror
+      // fee lookup (up to 8s) and the database writes run after the response
+      // instead of holding the merchant's /settle call open.
+      background(async () => {
+        const fee = result.transaction ? await chargedFee(net, result.transaction) : null;
+        await logPayment(net, {
+          kind: "settle",
+          ok: result.success,
+          error_reason: result.errorReason ?? null,
+          payer: result.payer ?? decodePayment(transactionOf(paymentPayload))?.payer ?? null,
+          tx_hash: result.transaction || null,
+          latency_ms: latency,
+          fee_tinybars: fee?.toString() ?? null,
+          ...describe(paymentPayload, requirements, net),
+        });
+        // A real settled payment lists the paid endpoint in the Bazaar (once verified).
+        if (result.success) await recordSettle(paymentPayload, requirements);
       });
-      // A real settled payment lists the paid endpoint in the Bazaar (once verified).
-      if (result.success) await recordSettle(paymentPayload, requirements);
     })
     .onSettleFailure(async ({ paymentPayload, requirements, error }) => {
-      await logPayment(net, {
+      background(() => logPayment(net, {
         kind: "settle",
         ok: false,
         // Redacted: this row is served publicly by /api/logs.
@@ -94,7 +100,7 @@ function build(net: NetworkKey): x402Facilitator {
         latency_ms: elapsed(paymentPayload),
         fee_tinybars: null,
         ...describe(paymentPayload, requirements, net),
-      });
+      }));
     });
 }
 
@@ -109,37 +115,42 @@ export function facilitatorFor(net: NetworkKey): x402Facilitator {
   return instance;
 }
 
-/** Maps a CAIP-2 identifier off the wire to the served network, or undefined. */
+/** Maps a CAIP-2 identifier off the wire to a served network, or undefined. */
 export function networkKeyForCaip2(caip2: unknown): NetworkKey | undefined {
   const net = typeof caip2 === "string" ? networkByCaip2(caip2)?.key : undefined;
-  return net !== undefined && net === servedNetwork() ? net : undefined;
+  return net !== undefined && servedNetworks().includes(net) ? net : undefined;
 }
 
 export type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse };
 
-/** The `/supported` body: the one network this deployment serves (HEDERA_NETWORK). */
+/**
+ * The merged `/supported` body: every served network from one URL, since the
+ * network travels inside the payload. Each kind carries its own network's
+ * fee payer in `extra.feePayer`.
+ */
 export function supported(): SupportedResponse {
-  const net = servedNetwork();
-  const caip2 = NETWORKS[net].caip2;
-  const result = facilitatorFor(net).getSupported();
+  const kinds: SupportedResponse["kinds"] = [];
   const signers: Record<string, string[]> = {};
-  // @x402/core keys signers by CAIP family ("hedera:*"), while the spec
-  // describes them as CAIP-2 keyed. Publish both.
-  for (const [key, accounts] of Object.entries(result.signers)) {
-    signers[key] = accounts;
-    signers[caip2] = [...new Set([...(signers[caip2] ?? []), ...accounts])];
-  }
-  return {
+  const extensions = new Set<string>();
+  for (const net of servedNetworks()) {
+    const caip2 = NETWORKS[net].caip2;
+    const result = facilitatorFor(net).getSupported();
     // Re-stating `network` keeps it the CAIP-2 literal type rather than `string`.
-    kinds: result.kinds.filter((kind) => kind.network === caip2).map((kind) => ({ ...kind, network: caip2 })),
-    extensions: result.extensions,
-    signers,
-  };
+    kinds.push(...result.kinds.filter((kind) => kind.network === caip2).map((kind) => ({ ...kind, network: caip2 })));
+    // @x402/core keys signers by CAIP family ("hedera:*"), while the spec
+    // describes them as CAIP-2 keyed. Publish both.
+    for (const [key, accounts] of Object.entries(result.signers)) {
+      signers[key] = [...new Set([...(signers[key] ?? []), ...accounts])];
+      signers[caip2] = [...new Set([...(signers[caip2] ?? []), ...accounts])];
+    }
+    for (const extension of result.extensions) extensions.add(extension);
+  }
+  return { kinds, extensions: [...extensions], signers };
 }
 
 /** The fee payer for a network, for UI and docs. Undefined when not served or not configured. */
 export function feePayerFor(net: NetworkKey): string | undefined {
-  if (net !== servedNetwork()) return undefined;
+  if (!servedNetworks().includes(net)) return undefined;
   try {
     return facilitatorSignerFor(net).getAddresses()[0];
   } catch {

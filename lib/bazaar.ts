@@ -25,7 +25,7 @@ import {
 } from "@x402/extensions/bazaar";
 import { db, ensureSchema } from "./db";
 import { syncRegistry } from "./hcs";
-import { isEntityId, networkByCaip2 } from "./networks";
+import { isEntityId, NETWORKS, servedNetwork } from "./networks";
 
 export type EndpointStatus = "pending" | "verified" | "mismatch" | "unreachable";
 
@@ -127,11 +127,14 @@ export type CheckResult = {
   network?: string;
 };
 
+/** The `accepts` entries on the one network this deployment serves (HEDERA_NETWORK). */
+const servedAccepts = (accepts: PaymentRequirements[] | undefined) =>
+  (accepts ?? []).filter((a) => a.network === NETWORKS[servedNetwork()].caip2);
+
 /** The core rule: does this 402 pay `payTo` on a network we serve? Pure, so it is tested directly. */
 export function matchPayTo(paymentRequired: PaymentRequired, payTo: string): CheckResult {
   const wanted = payTo.toLowerCase();
-  const accepts = paymentRequired.accepts ?? [];
-  const ours = accepts.filter((a) => networkByCaip2(a.network));
+  const ours = servedAccepts(paymentRequired.accepts);
   if (ours.length === 0) {
     return { status: "mismatch", detail: "402 offers no network this facilitator serves", paymentRequired };
   }
@@ -182,11 +185,21 @@ async function probe(url: URL, method: string, payTo: string): Promise<CheckResu
  * header is a verdict, and repeating the call would only waste a request.
  */
 const RETRYABLE = /timed out|request failed|got 5\d\d/;
+/**
+ * Failures a third party can provoke or that say nothing about the endpoint:
+ * the transient ones, plus rate limiting, a WAF block and a DNS hiccup. They
+ * never demote a listing on an unauthenticated caller's say-so.
+ */
+const NOT_A_VERDICT = /timed out|request failed|got 5\d\d|got 429|got 403|does not resolve/;
 const RETRY_DELAY_MS = 1_000;
 
 /** True when an `unreachable` verdict is about this moment rather than the endpoint. */
 export const isTransientFailure = (result: CheckResult): boolean =>
   result.status === "unreachable" && RETRYABLE.test(result.detail);
+
+/** True when a result says something about the endpoint itself, not about this moment or about us. */
+export const isVerdict = (result: CheckResult): boolean =>
+  result.status !== "unreachable" || !NOT_A_VERDICT.test(result.detail);
 
 /** Calls the endpoint and checks its live 402 against the claimed pay-to. */
 export async function verifyEndpoint(rawUrl: string, method: string, payTo: string): Promise<CheckResult> {
@@ -230,12 +243,14 @@ async function storeCheck(id: string, result: CheckResult): Promise<void> {
        verified_at = case when $2 = 'verified' then now() else verified_at end,
        network = coalesce($4, network),
        accepts = coalesce($5::jsonb, accepts),
-       service_name = coalesce($6, service_name),
-       icon_url = coalesce($7, icon_url),
-       tags = coalesce($8, tags),
-       description = coalesce($9, description),
-       mime_type = coalesce($10, mime_type),
-       discovery = coalesce($11::jsonb, discovery),
+       -- A verified 402 is the only source of listing text: it replaces, never
+       -- merges, so nothing written earlier outlives the merchant's own 402.
+       service_name = case when $2 = 'verified' then $6 else service_name end,
+       icon_url = case when $2 = 'verified' then $7 else icon_url end,
+       tags = case when $2 = 'verified' then $8::text[] else tags end,
+       description = case when $2 = 'verified' then $9 else description end,
+       mime_type = case when $2 = 'verified' then $10 else mime_type end,
+       discovery = case when $2 = 'verified' then $11::jsonb else discovery end,
        updated_at = now()
      where id = $1`,
     [
@@ -243,7 +258,7 @@ async function storeCheck(id: string, result: CheckResult): Promise<void> {
       result.status,
       result.detail,
       result.network ?? null,
-      result.status === "verified" && pr ? JSON.stringify(pr.accepts.filter((a) => networkByCaip2(a.network))) : null,
+      result.status === "verified" && pr ? JSON.stringify(servedAccepts(pr.accepts)) : null,
       meta.serviceName ?? null,
       meta.iconUrl ?? null,
       meta.tags ?? null,
@@ -275,7 +290,7 @@ async function checkAndStore(id: string, url: string, method: string, payTo: str
 }
 
 /** Defers work until the response is sent when inside a request; otherwise just runs it. */
-function background(task: () => Promise<unknown>): void {
+export function background(task: () => Promise<unknown>): void {
   try {
     after(task);
   } catch {
@@ -294,30 +309,35 @@ const needsCheck = (row: EndpointRow | undefined, payTo: string) =>
 /**
  * Who is allowed to write to an existing catalog row.
  *
- * A verified row belongs to the pay-to whose live 402 proved it. Nobody else
- * gets to re-point it or reset its status, through either door into
- * `upsertEndpoint`: `payTo` comes from a registration body or from a
- * settlement's requirements, and the resource URL in both is chosen by the
- * caller. Without this, anyone could name a competitor's endpoint, claim their
- * own address, and delist that merchant until its next re-check.
+ * `payTo` comes from a registration body or a settlement's requirements, and
+ * the resource URL in both is chosen by the caller. So a row is re-pointed to a
+ * different pay-to only when that pay-to has just been `proved` by the
+ * endpoint's live 402 — never on an unproven claim, or anyone could take over
+ * a temporarily unreachable listing and leave it parked on `mismatch`. A
+ * verified row is never re-pointed: its owner's 402 has to stop naming it first.
  */
-export function mayClaim(row: { pay_to: string; status: EndpointStatus } | undefined, payTo: string): boolean {
-  return !row || row.pay_to === payTo || row.status !== "verified";
+export function mayClaim(
+  row: { pay_to: string; status: EndpointStatus } | undefined,
+  payTo: string,
+  proved: boolean,
+): boolean {
+  if (!row || row.pay_to === payTo) return true;
+  return proved && row.status !== "verified";
 }
 
+/**
+ * Creates or touches a row. Listing text (name, description, schema, ...) is
+ * never taken from here: only storeCheck writes it, from the endpoint's own 402.
+ */
 async function upsertEndpoint(fields: {
   url: string;
   method: string;
   payTo: string;
   source: "settle" | "register";
-  serviceName?: string;
-  description?: string;
-  mimeType?: string;
-  tags?: string[];
-  iconUrl?: string;
-  discovery?: unknown;
   countSettle: boolean;
-}): Promise<{ id: string; check: boolean } | { conflict: string }> {
+  /** `payTo` was just proved by this endpoint's live 402. */
+  proved: boolean;
+}): Promise<{ id: string; check: boolean } | { conflict: string; owned: boolean }> {
   await ensureSchema();
   const existing = (await db().query(
     `select id::text, resource_url, method, pay_to, status, last_checked_at::text, settles_since_check
@@ -325,44 +345,24 @@ async function upsertEndpoint(fields: {
     [fields.url, fields.method],
   )) as EndpointRow[];
   const row = existing[0];
-  if (!mayClaim(row, fields.payTo)) {
-    return { conflict: "another pay-to is already verified for this endpoint" };
+  if (!mayClaim(row, fields.payTo, fields.proved)) {
+    return { conflict: "another pay-to is already verified for this endpoint", owned: row!.status === "verified" };
   }
   const check = needsCheck(row, fields.payTo);
 
   const rows = (await db().query(
     `insert into bazaar_endpoints
-       (resource_url, method, pay_to, origin, service_name, description, mime_type, tags, icon_url,
-        discovery, source, settle_count, settles_since_check)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $12)
+       (resource_url, method, pay_to, origin, source, settle_count, settles_since_check)
+     values ($1, $2, $3, $4, $5, $6, $6)
      on conflict (resource_url, method) do update set
        pay_to = excluded.pay_to,
        -- A different pay-to claim must be re-verified before it is shown.
        status = case when bazaar_endpoints.pay_to = excluded.pay_to then bazaar_endpoints.status else 'pending' end,
-       service_name = coalesce(excluded.service_name, bazaar_endpoints.service_name),
-       description = coalesce(excluded.description, bazaar_endpoints.description),
-       mime_type = coalesce(excluded.mime_type, bazaar_endpoints.mime_type),
-       tags = coalesce(excluded.tags, bazaar_endpoints.tags),
-       icon_url = coalesce(excluded.icon_url, bazaar_endpoints.icon_url),
-       discovery = coalesce(excluded.discovery, bazaar_endpoints.discovery),
-       settle_count = bazaar_endpoints.settle_count + $12,
-       settles_since_check = bazaar_endpoints.settles_since_check + $12,
+       settle_count = bazaar_endpoints.settle_count + $6,
+       settles_since_check = bazaar_endpoints.settles_since_check + $6,
        updated_at = now()
      returning id::text`,
-    [
-      fields.url,
-      fields.method,
-      fields.payTo,
-      new URL(fields.url).origin,
-      fields.serviceName ?? null,
-      fields.description?.slice(0, 500) ?? null,
-      fields.mimeType?.slice(0, 100) ?? null,
-      fields.tags ?? null,
-      fields.iconUrl ?? null,
-      fields.discovery ? JSON.stringify(fields.discovery) : null,
-      fields.source,
-      fields.countSettle ? 1 : 0,
-    ],
+    [fields.url, fields.method, fields.payTo, new URL(fields.url).origin, fields.source, fields.countSettle ? 1 : 0],
   )) as { id: string }[];
   return { id: rows[0]!.id, check };
 }
@@ -383,27 +383,31 @@ export async function recordSettle(payload: PaymentPayload, requirements: Paymen
     if (isTemplatedUrl(url)) return;
 
     const payTo = requirements.payTo.toLowerCase();
-    const method = (discovered && "method" in discovered && discovered.method) || "GET";
-    const meta = sanitizeResourceServiceMetadata(payload.resource);
-    const bazaar = (payload.extensions as Record<string, unknown> | undefined)?.bazaar;
+    // The method comes from the payer's payload, so it gets the same allowlist
+    // as a registration: we never aim PUT/PATCH/DELETE at a stranger's URL.
+    const method = String((discovered && "method" in discovered && discovered.method) || "GET").toUpperCase();
+    if (!PROBE_METHODS.includes(method)) return;
+    const endpoint = `${url.origin}${url.pathname}`;
 
-    const stored = await upsertEndpoint({
-      url: `${url.origin}${url.pathname}`,
-      method: method.toUpperCase(),
-      payTo,
-      source: "settle",
-      ...meta,
-      description: payload.resource?.description,
-      mimeType: payload.resource?.mimeType,
-      discovery: bazaar,
-      countSettle: true,
-    });
-    // Someone else's endpoint, already verified for them: the payment stands,
-    // it just does not re-label their listing.
-    if ("conflict" in stored) return;
-    if (stored.check) {
-      background(() => checkAndStore(stored.id, `${url.origin}${url.pathname}`, method.toUpperCase(), payTo));
+    // Payer-supplied metadata (resource description, bazaar extension) is not
+    // stored: the payer is not the merchant. The listing text comes from the
+    // endpoint's own 402 when it is checked.
+    const stored = await upsertEndpoint({ url: endpoint, method, payTo, source: "settle", countSettle: true, proved: false });
+    if ("conflict" in stored) {
+      // A verified listing for someone else: the payment stands, it just does
+      // not re-label their listing.
+      if (stored.owned) return;
+      // The row names a different pay-to but is not verified for it. Move it
+      // only if the live 402 proves this one.
+      background(async () => {
+        const result = await verifyEndpoint(endpoint, method, payTo);
+        if (result.status !== "verified") return;
+        const claimed = await upsertEndpoint({ url: endpoint, method, payTo, source: "settle", countSettle: true, proved: true });
+        if ("id" in claimed) await storeCheck(claimed.id, result);
+      });
+      return;
     }
+    if (stored.check) background(() => checkAndStore(stored.id, endpoint, method, payTo));
   } catch (error) {
     console.error("[bazaar] could not record settle:", (error as Error).message);
   }
@@ -464,8 +468,14 @@ export function parseRegistration(body: unknown): { error: string } | { input: R
   return { input: { payTo: b.payTo.toLowerCase(), name, website, endpoints } };
 }
 
-/** Records a check outcome on a row this pay-to already holds. A no-op otherwise. */
+/**
+ * Records a check outcome on a row this pay-to already holds. A no-op otherwise,
+ * and a no-op for failures that say nothing about the endpoint: registration is
+ * unauthenticated, so anyone can trigger this — and anyone can make a merchant's
+ * rate limiter answer 429 for a moment. The scheduled sweep handles real outages.
+ */
 async function refreshOwnEndpoint(url: string, method: string, payTo: string, result: CheckResult): Promise<void> {
+  if (!isVerdict(result)) return;
   const rows = (await db().query(
     `select id::text from bazaar_endpoints where resource_url = $1 and method = $2 and pay_to = $3`,
     [url, method, payTo],
@@ -486,9 +496,27 @@ async function refreshOwnEndpoint(url: string, method: string, payTo: string, re
 export async function registerMerchant(input: Required<RegisterInput>): Promise<RegisterResult> {
   await ensureSchema();
 
+  // One probe per distinct endpoint: a list repeating the same URL would
+  // otherwise hit one host many times at once and race on its row.
+  const key = ({ url, method }: { url: string; method: string }) => {
+    try {
+      const u = new URL(url);
+      return `${method} ${u.origin}${u.pathname}`;
+    } catch {
+      return `${method} ${url}`;
+    }
+  };
+  const unique = [
+    ...new Map(
+      input.endpoints
+        .map((e) => (typeof e === "string" ? { url: e, method: "GET" } : { method: "GET", ...e }))
+        .map((e) => [key(e), e] as const),
+    ).values(),
+  ];
+
   const endpoints = await Promise.all(
-    input.endpoints.map(async (entry) => {
-      const { url: raw, method } = typeof entry === "string" ? { url: entry, method: "GET" } : { method: "GET", ...entry };
+    unique.map(async (entry) => {
+      const { url: raw, method } = entry;
       const target = await safeTarget(raw);
       if ("error" in target) return { url: raw, method: method!, status: "unreachable" as const, detail: target.error };
       const url = `${target.url.origin}${target.url.pathname}`;
@@ -508,6 +536,7 @@ export async function registerMerchant(input: Required<RegisterInput>): Promise<
         payTo: input.payTo,
         source: "register",
         countSettle: false,
+        proved: true,
       });
       if ("conflict" in stored) return { url, method: method!, status: "mismatch" as const, detail: stored.conflict };
       await storeCheck(stored.id, result);
@@ -515,27 +544,26 @@ export async function registerMerchant(input: Required<RegisterInput>): Promise<
     }),
   );
 
-  // Name and website are profile text nothing on-chain can corroborate, so they
-  // are taken only from a caller that has just proved it controls an endpoint
-  // paying this address. Otherwise anyone could rewrite any merchant's card.
-  const proved = endpoints.some((e) => e.status === "verified");
-  if (proved && (input.name || input.website)) {
+  // A verified endpoint proves its 402 pays this address, not that the caller
+  // runs it: anyone can register someone else's public endpoint. So nothing
+  // free-form is taken from the body. The card's name comes from the 402's own
+  // serviceName, and `website` is accepted only as the origin of one of the
+  // merchant's verified endpoints, so it can never point anywhere they do not
+  // already serve.
+  // ponytail: no owner proof. Signed registrations (payTo's key) if merchants
+  // need a custom name or an off-origin website.
+  const verifiedOrigins = new Set(endpoints.filter((e) => e.status === "verified").map((e) => new URL(e.url).origin));
+  const website = verifiedOrigins.has(input.website) ? input.website : "";
+  if (website) {
     await db().query(
-      `insert into bazaar_merchants (pay_to, name, website) values ($1, nullif($2, ''), nullif($3, ''))
-       on conflict (pay_to) do update set
-         name = coalesce(nullif($2, ''), bazaar_merchants.name),
-         website = coalesce(nullif($3, ''), bazaar_merchants.website),
-         updated_at = now()`,
-      [input.payTo, input.name, input.website],
+      `insert into bazaar_merchants (pay_to, website) values ($1, $2)
+       on conflict (pay_to) do update set website = $2, updated_at = now()`,
+      [input.payTo, website],
     );
   }
 
   return {
-    merchant: {
-      payTo: input.payTo,
-      name: (proved && input.name) || null,
-      website: (proved && input.website) || null,
-    },
+    merchant: { payTo: input.payTo, name: null, website: website || null },
     endpoints,
   };
 }

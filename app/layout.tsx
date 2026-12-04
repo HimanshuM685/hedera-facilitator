@@ -6,7 +6,6 @@ import { MotionSettle } from "@/components/motion-settle";
 import { MainnetBanner } from "@/components/network-switch";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
-import { isNetworkKey } from "@/lib/networks";
 import "./globals.css";
 
 const FAVICON =
@@ -22,8 +21,8 @@ export const metadata: Metadata = {
   icons: { icon: FAVICON },
 };
 
-// The site opens on the network this deployment serves.
-const DEFAULT_NETWORK = isNetworkKey(process.env.HEDERA_NETWORK) ? process.env.HEDERA_NETWORK : "testnet";
+// The site opens on testnet; the header toggle switches every page to mainnet.
+const DEFAULT_NETWORK = "testnet" as const;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

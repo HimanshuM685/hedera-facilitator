@@ -27,7 +27,7 @@ pnpm dev                # http://localhost:3000`}
 | `HEDERA_NETWORK` | `testnet` | `testnet` or `mainnet`. One account serves one network — Hedera accounts are per network. `mainnet` is the switch to real money. |
 | `DATABASE_URL` | optional | Postgres for the log and the Bazaar; tables are created on first use. |
 | `HCS_TOPIC_ID` | optional | HCS-2 registry topic, from `pnpm hcs:init`. |
-| `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. |
+| `NEXT_PUBLIC_FACILITATOR_URL` | `http://localhost:3000` | Your public origin; docs snippets and registry pointers use it. Required when `HCS_TOPIC_ID` is set: no registry entry is published without it. |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | optional | Enables HashPack on `/test`. |
 
 That is all. Guard thresholds (dust floors, fee cap, rate limits, balance floor) are the `LIMITS` constant in `lib/guards.ts` — edit it there. To serve both networks, run two deployments.

@@ -188,9 +188,10 @@ Protocol verdicts come back with `200` and `isValid: false` / `success: false`:
 | `unsupported_asset` | Token not allowlisted on that network |
 | `amount_below_minimum` | Under 0.01 USDC / 0.01 HBAR |
 | `invalid_amount` | `amount` was not a positive integer string |
+| `invalid_payload` | `payload.transaction` is not a decodable `TransferTransaction` under 16KB debiting exactly one `0.0.x` account |
 | `max_transaction_fee_too_high` | The transaction lets the network charge us more than our cap |
 | `invalid_exact_hedera_payload_signature_invalid` | The payer's signature does not match its on-chain key |
-| `invalid_payment_requirements` | e.g. an alias or missing `payTo`, a bad asset |
+| `invalid_payment_requirements` | e.g. a bad asset (a `payTo` that is not `0.0.x` is a `400` before this) |
 | `insufficient_funds` | Payer's balance too low (mirror preflight) |
 | `settlement_pending` | Submitted but unconfirmed; `transaction` is populated |
 
